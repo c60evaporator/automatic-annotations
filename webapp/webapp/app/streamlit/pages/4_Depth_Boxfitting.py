@@ -2027,7 +2027,7 @@ with pointcloud_tab_view:
                   "（Filter Params で Apply した後はその値で再計算する）"),
         )
 
-        S.init_sticky(W_PC_DEPTH_INST, OPT_PC_DEPTH_INST, DEPTH_INSTANCE_RAW)
+        S.init_sticky(W_PC_DEPTH_INST, OPT_PC_DEPTH_INST, DEPTH_INSTANCE_CORRECTED)
         depth_instance_mode = st.radio(
             "Depth Instance", DEPTH_INSTANCE_MODES, key=W_PC_DEPTH_INST,
             on_change=S.sync_sticky, args=(W_PC_DEPTH_INST, OPT_PC_DEPTH_INST),
@@ -2046,7 +2046,7 @@ with pointcloud_tab_view:
                   "Depth Instance=raw だと点群と少しずれて見える"),
         )
 
-        S.init_sticky(W_PC_FITTED, OPT_PC_FITTED, FITTED_BOX_NONE)
+        S.init_sticky(W_PC_FITTED, OPT_PC_FITTED, FITTED_BOX_FINAL)
         pc_fitted_stage = st.radio(
             "Fitted Boxes", (FITTED_BOX_NONE, *FITTED_BOX_STAGES), key=W_PC_FITTED,
             on_change=S.sync_sticky, args=(W_PC_FITTED, OPT_PC_FITTED),

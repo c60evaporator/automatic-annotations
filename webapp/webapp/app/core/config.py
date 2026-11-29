@@ -134,7 +134,7 @@ class Settings(BaseSettings):
     DET2D_DEFAULT_SAMPLE_INTERVAL: int = 2
     # スコア閾値（Category Groupごとに指定。適用時はこれにUIのScore Thresholdパラメータで倍率をかける）
     DET2D_DEFAULT_SCORE_THRESHOLDS: dict[str, float] = {
-        "vehicle": 0.25,
+        "vehicle": 0.28,
         "road_object": 0.25,
         "two_wheeler": 0.3,
         "pedestrian": 0.25,

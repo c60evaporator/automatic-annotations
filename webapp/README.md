@@ -413,13 +413,13 @@ Track Smootherでの車両の動きを考慮したボックス位置補正結果
 
 ### Detection2Dのパラメータチューニング
 
-GroundingDINOでの推論結果をキャッシュを`tools/build_det2d_cache.py`で作成したのち、閾値等の各種パラメータを変化させてFβスコア（F1スコアのPrecisionに重み付けしたもの）
+GroundingDINOでの推論結果をキャッシュを`tools/build_det2d_cache.py`で作成したのち、閾値等の各種パラメータを変化させてFβスコア（F1スコアのPrecisionに $\beta$ で重み付けしたもの）
 
 ```math
 \frac{(1 + \beta^2) \cdot \text{Precision} \cdot\text{Recall}}{\beta^2 \text{Precision} + \text{Recall}}
 ```
 
-が最大となるパラメータの組み合わせを`tools/tune_det2d_thresholds.py`でベイズ最適化（Optuna）により探索できます。
+が最大となるパラメータの組み合わせを`tools/tune_det2d_thresholds.py`でベイズ最適化（Optuna）により探索できます。 $\beta$ が大きいほど誤検出の少ない見逃し寄りの設定となりますが、Instance TrackingのMiss Detection Track Mergeが見逃しをある程度カバーできるので、やや見逃し気味の設定（ $\beta=3$ 等）が良さそうです。
 
 まず推論結果のキャッシュを作成して保存します（RTX4900で1シーンあたり2分かかります。これにより）
 

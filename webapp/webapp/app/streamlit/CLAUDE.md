@@ -307,15 +307,15 @@
             - ROR/DBSCAN: ROR/DBSCAN適用後のインスタンスごと点群
             - L-shape Filter: さらにL-shape Filterを適用した点群（対象外のラベルはROR/DBSCANと同じ）
             - Distance Filter: さらにDistance Filterを適用した点群（対象外のラベルはL-shape Filterと同じ）
-        - Depth Instanceラジオボタン: Depth点群を補正前（raw）と、LiDARを基準に補正した後（LiDAR corrected）のどちらで表示するか（デフォルトはraw）。補正できなかったインスタンスは補正前で表示し、LiDAR corrected選択時はDepth点群を使わなかった（LiDARのみで当てはめた）インスタンスのDepth点群は表示しない
+        - Depth Instanceラジオボタン: Depth点群を補正前（raw）と、LiDARを基準に補正した後（LiDAR corrected）のどちらで表示するか（デフォルトはLiDAR corrected。当てはめに使っているのが補正後の点群なので、rawだとボックスと点群がずれて見えるため）。補正できなかったインスタンスは補正前で表示し、LiDAR corrected選択時はDepth点群を使わなかった（LiDARのみで当てはめた）インスタンスのDepth点群は表示しない
         - L-shape Filterチェックボックス: L-shape Filterの途中経過を重ねて表示する（赤い×／＋が手前輪郭の点（Depth／LiDAR）、半透明の面が検出したL字。面の色はInstance Colorの指定に従う）。可視化情報の無い古いrunのインスタンスがあれば件数を表示する
         - Fitted Boxesラジオボタン: 以下の選択肢に応じて、フィッティングされた3Dバウンディングボックスを重ねて表示（色はInstance Colorの指定に従う。First Fit・Local Correctedの記録元と古いrun・手修正ボックスの扱いはBox Fittingタブと同じ）
-            - None: ボックスを表示しない（デフォルト選択はこれにする）
+            - None: ボックスを表示しない
             - First Fit: 最初にフィッティングされたときのボックス（cenvex_hull_moa等で推定したボックス）を表示
             - Local Corrected: 個々のボックス単位の補正（底面高さの補正＋角度補正）適用後のボックスを表示
             - Orientation Corrected: 複数フレームを考慮した補正のうち、高さ補正＋角度補正まで適用したボックスを表示（`fit_metrics`の`orientation_corrected`。記録の無い古いrunでは表示しない）
             - Box Merged: ボックスの規定長と向きに基づく結合と、box_merged_track_id単位の寸法補正（高さ補正＋幅補正＋長さ補正）適用後のボックスを表示（`fit_metrics`の`box_merged`。記録の無い古いrunでは表示しない）
-            - Final Box: Box Smoother補正（中心位置補正＋角度補正＋高さ補正＋幅補正＋長さ補正）適用後のボックスを表示
+            - Final Box: Box Smoother補正（中心位置補正＋角度補正＋高さ補正＋幅補正＋長さ補正）適用後のボックスを表示（デフォルト選択はこれにする）
         - Instance Colorラジオボタン: インスタンスごと点群の表示色の決め方選択。以下の選択肢を持つ（デフォルトはLabel）
             - Label: ラベルで色分け
             - Track ID: Track IDで色分け
