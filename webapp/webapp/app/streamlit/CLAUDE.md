@@ -110,12 +110,12 @@
 manual編集モードは、以下のようなUIとする
 
 - manual編集モードに入った時点で、既存のDetection2Dページのウィジェット（param_col、map_col、view_col、opt_colなど）は全て表示しないようにする
-- 画面最上部に以下のInterporate From Runエクスパンダー、Delete Scene Boxesボタン、Exit Manual Editボタンを表示。これらはバウンディングボックス編集モード中は無効化
-    - Interporate From Runエクスパンダー: 「保存zみの推論結果」エクスパンダーのように、既存のrunを選択可能なラジオボタンと「Interporate」ボタンを設置。Interporateボタンをクリックすると、選択中のrunに存在するフレームのうち`detection_2d_manual_frames`テーブルにmanualレコードが存在しないフレームを、runからバウンディングボックスを引き継いで追加
+- 画面最上部に以下のFill From Runエクスパンダー、Delete Scene Boxesボタン、Exit Manual Editボタンを表示。これらはバウンディングボックス編集モード中は無効化
+    - Fill From Runエクスパンダー: 「保存zみの推論結果」エクスパンダーのように、既存のrunを選択可能なラジオボタンとFillボタンを設置。Fillボタンをクリックすると、選択中のrunに存在するフレームのうち`detection_2d_manual_frames`テーブルにmanualレコードが存在しないフレームを、runからバウンディングボックスを引き継いで追加
     - Delete Scene Boxesボタン: クリックすると「シーン内の全てのmanualボックスを削除します。この操作は取り消しできません」と表示し、OKかCancelを選択できるダイアログを表示。OKを押したときはシーン内の`detection_2d_manual_frames`と`detection_2d_manual_boxes`テーブルのレコードを全削除
     - Exit Manual Editボタン: クリックすると通常のDetection2D画面に戻る
 - その一段下に、Select Sampleスライダ、Show All Camerasチェックボックスを表示。これらはバウンディングボックス編集モード中は無効化
-    - Select Sampleスライダ: ここで指定したサンプルの画像とバウンディングボックスを表示・編集対象とする。`detection_2d_manual_boxes`テーブルにレコードが存在するフレームが1つでもあるSampleを、スライダーでの選択可能な対象とする
+    - Select Sampleスライダ: ここで指定したサンプルの画像とバウンディングボックスを表示・編集対象とする。`detection_2d_manual_frames`テーブルにレコードが存在するフレームが1つでもあるSampleを、スライダーでの選択可能な対象とする
     - Show All Camerasチェックボタン: チェックの有無に応じて後述のように表示を変える
 - ここより下は、画面の左7/8のview_col（画像とラベルに応じて色分けしたバウンディングボックスを表示する部分。カラーパレットは非編集モードのBox textラジオボタンでLabelを選択した時に合わせる）と右1/8のopt_col（各種操作・凡例ウィジェットを表示する部分）に分けて以下のように表示
     - Show All Camerasチェック時: 
