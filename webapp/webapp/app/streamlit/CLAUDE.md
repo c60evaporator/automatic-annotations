@@ -71,9 +71,15 @@
     - 保存は上書きではなくレコード追加として行う。保存後、同じ(dataset_id, scene_token)のrunが`settings.DET2D_MAX_RUNS_PER_SCENE`件を超えていれば、新しい順に上限件数を残し、それより古いrunのうち`instance_tracking_2d_params`から参照されておらず実行中でもないものを削除する（CASCADEで紐づく`detection_2ds`テーブルのレコードも削除される）
     - 保存は1トランザクションで一括追加（キャンセル時の後始末が楽になる）
     - 保存したrunを表示中のrunにし、手修正の反映結果をDBから読み直して表示する
-- `detection_2d_params`テーブルに当該Sceneのレコードがあれば、param_col中央下部の「保存済みの推論結果（N 件）」エクスパンダーに、ラジオボタン付きでレコード一覧をリスト表示する。各行には表示中のrunを示す「★」、開始時刻、`status`、ボックス数、Sample Interval、参照している`instance_tracking_2d_params`の件数（参照されている場合のみ）、run ID（`tools/`の調査スクリプトに渡すため）を表示する。リストの下には「この run を表示」と「削除」ボタンを設置し、押すと以下のように動作する
-    - 「この run を表示」ボタン: 押すと後述のview_colで表示される「推論バウンディングボックス」をラジオボタン選択したレコードのものに切り替える（選択中のrunが表示中なら押せない）
-    - 「削除」ボタン: 押すと選択した`detection_2d_params`テーブルのレコードと、CASCADEで紐づく`detection_2ds`テーブルのレコードも削除される。選択中のrunがInstance Trackingから参照されている場合は、「削除すると連鎖して消えます」という警告をボタンの上に表示する（CASCADEで紐づくInstance Tracking、Depth Boxfitting関係のレコードも削除されるため）
+- `detection_2d_params`テーブルに当該Sceneのレコードがあれば、param_col中央下部の「保存済みの推論結果（N 件）」エクスパンダーに、ラジオボタン付きでレコード一覧をリスト表示する。
+    - 各行には表示中のrunを示す「★」、開始時刻、`status`、ボックス数、Sample Interval、参照している`instance_tracking_2d_params`の件数（参照されている場合のみ）、run ID（`tools/`の調査スクリプトに渡すため）を表示する。リストの下には「この run を表示」と「削除」ボタンを設置し、押すと以下のように動作する
+        - 「この run を表示」ボタン: 押すと後述のview_colで表示される「推論バウンディングボックス」をラジオボタン選択したレコードのものに切り替える（選択中のrunが表示中なら押せない）
+        - 「削除」ボタン: 押すと選択した`detection_2d_params`テーブルのレコードと、CASCADEで紐づく`detection_2ds`テーブルのレコードも削除される。選択中のrunがInstance Trackingから参照されている場合は、「削除すると連鎖して消えます」という警告をボタンの上に表示する（CASCADEで紐づくInstance Tracking、Depth Boxfitting関係のレコードも削除されるため）
+    - 保存済みのmanual編集レコードがあればrunに加えてラジオボタンの選択肢に含め、デフォルトの選択肢とする
+    - 「保存済みの推論結果」の選択に応じ、以下のように後述のmanual編集モードに入れるようにする
+        - manualのレコードを選択しているとき: 「このrunを表示」ボタンの横に「manual編集」ボタンを設置し、これを押すと既存のmanualバウンディングボックスを表示した状態でmanual編集モードに入る
+        - manualレコードが存在せず、自動のrunレコードを選択しているとき: 「manual編集」ボタンを設置し、これを押すと選択中のrunのバウンディングボックスを表示した状態でmanual編集モードに入る。この時点でrunから引き継いだ全バウンディングボックスを`detection_2d_manual_boxes`テーブルにCreateし、`detection_2d_manual_frames`テーブルにもrunに含まれる全フレーム分のレコードをCreateする（この時点では`detection_2d_manual_frames`テーブルのstatus="auto-annotated"とする）
+        - manualレコードが存在し、自動のrunレコードを選択しているとき: manual編集に入るボタンを設置しない（manualレコード選択状態からしかmanual編集モードに入らせないことを意図）
 - param_col最下部に、表示するsampleを選択するためのSelect Sampleスライダを設置。このスライダはSample Intervalパラメータの間隔に基づく選択したサンプルのリスト（推論もこのサンプルのみ実施される）をselect_sliderで表示する（初期値はリストの中央）
 - map_colに各sampleの位置をwaypointとして地図上にPlotlyで表示し、上記Select Sampleスライダで選択中のsampleの位置を強調表示する（選択中sample強調表示以外は1_Scene_Selection.py画面で使用したコンポーネントと同じものを使用する）
 - 画面下部は、view_col（8）, opt_col（1）で左右に分割する。view_colは各カメラ（`settings.CAM_DISPLAY_ORDER`の順）の画像と「推論バウンディングボックス」（定義は後述）を表示（labelごとに色分け）し、opt_colに配置した表示条件を指定するための以下ウィジェットに基づき、以下のように表示を変える
@@ -99,12 +105,49 @@
     - 推論実施後: 保存した推論結果のrun（手修正の反映後）
     - 表示対象の変更方法: 手動操作を行わなければ上記のように表示対象が決まるが、前述のparam_col中央下部のエクスパンダーで「この run を表示」ボタンを押すと、ラジオボタンで選択した`detection_2d_params`テーブルのレコードのものに切り替わる
 
+#### manual編集モード
+
+manual編集モードは、以下のようなUIとする
+
+- manual編集モードに入った時点で、既存のDetection2Dページのウィジェット（param_col、map_col、view_col、opt_colなど）は全て表示しないようにする
+- 画面最上部に以下のInterporate From Runエクスパンダー、Delete Scene Boxesボタン、Exit Manual Editボタンを表示。これらはバウンディングボックス編集モード中は無効化
+    - Interporate From Runエクスパンダー: 「保存zみの推論結果」エクスパンダーのように、既存のrunを選択可能なラジオボタンと「Interporate」ボタンを設置。Interporateボタンをクリックすると、選択中のrunに存在するフレームのうち`detection_2d_manual_frames`テーブルにmanualレコードが存在しないフレームを、runからバウンディングボックスを引き継いで追加
+    - Delete Scene Boxesボタン: クリックすると「シーン内の全てのmanualボックスを削除します。この操作は取り消しできません」と表示し、OKかCancelを選択できるダイアログを表示。OKを押したときはシーン内の`detection_2d_manual_frames`と`detection_2d_manual_boxes`テーブルのレコードを全削除
+    - Exit Manual Editボタン: クリックすると通常のDetection2D画面に戻る
+- その一段下に、Select Sampleスライダ、Show All Camerasチェックボックスを表示。これらはバウンディングボックス編集モード中は無効化
+    - Select Sampleスライダ: ここで指定したサンプルの画像とバウンディングボックスを表示・編集対象とする。`detection_2d_manual_boxes`テーブルにレコードが存在するフレームが1つでもあるSampleを、スライダーでの選択可能な対象とする
+    - Show All Camerasチェックボタン: チェックの有無に応じて後述のように表示を変える
+- ここより下は、画面の左7/8のview_col（画像とラベルに応じて色分けしたバウンディングボックスを表示する部分。カラーパレットは非編集モードのBox textラジオボタンでLabelを選択した時に合わせる）と右1/8のopt_col（各種操作・凡例ウィジェットを表示する部分）に分けて以下のように表示
+    - Show All Camerasチェック時: 
+        - view_col: 全てのカメラ画像と現在のmanualバウンディングボックスを重ねて表示（3列2段で画像を表示し、上段はFRONTの3カメラ、下段はBACKの3カメラとする）する。こボックスはクリックしても選択されない
+        - opt_col: ラベル色の凡例のみ表示する
+    - Show All Cameras非チェック時: 
+        - view_col: 最上部にCameraラジオボタンを横並びで設置し、その下にCameraラジオボタンで選択したカメラの画像とバウンディングボックスを表示する。Cameraラジオボタンの各選択肢、および表示中の画像のstatusが"auto-annotated"か"reviewed"かを見分けられるようにしておく。バウンディングボックスをクリックすると後述のopt_colのEdit BBoxボタンとDelete BBoxボタンが有効化される
+        - opt_col: Show All Cameras非チェック時バウンディングボックス編集モードのときと、そうではないときに応じて、上から順番に以下ウィジェットを設置
+            - バウンディングボックス編集モードでないとき
+                - Mark Reviewedボタン: クリックすると、`detection_2d_manual_frames`テーブルの選択中のSample・カメラのレコードのstatusを"reviewed"にする
+                - Edit BBoxボタン: バウンディングボックス選択時のみ有効化される。クリックすると選択中のバウンディングボックス編集モードに入る。
+                - Delete BBoxボタン: バウンディングボックス選択時のみ有効化される。クリックするとDelete/Cancelの警告ダイアログを表紙し、Deleteを押すと選択中のバウンディングボックスをDBからDeleteする
+                - Add BBoxボタン: クリックすると画像中央部にLabelラジオボタンのラベルのバウンディングボックスを挿入し、その編集モードに入る。挿入されるボックスのデフォルトサイズは、config.pyに新たに追加する`settings.MANUAL_BOX_SIZE_RATIO`を用いて以下のように決める
+                    - 高さ: ラベルと`settings.DEFAULT_BOX_SIZES`から決まる物体高さ×`settings.MANUAL_BOX_SIZE_RATIO`
+                    - 幅: ラベルと`settings.DEFAULT_BOX_SIZES`から決まる物体幅と長さの平均×`settings.MANUAL_BOX_SIZE_RATIO`
+                - Labelラジオボタン: Add BBox時に挿入するバウンディングボックスのLabelを変更するためのラジオボタン
+                - ラベル色の凡例
+            - バウンディングボックス編集モードのとき
+                - Labelラジオボタン: 選択中のバウンディングボックスのLabelを変更するためのラジオボタン
+                - Save BBoxボタン: クリックすると、Edit BBoxボタンから遷移した場合はUpdate、Add BBoxボタンから遷移した場合はCreateで現在編集中のバウンディングボックスがDBに保存され、編集モードから抜ける（逆に言うと、このボタンが押されるまでDBに編集結果は反映されない）
+                - Cancel Editボタン: クリックすると、現在の編集内容をキャンセルしてバウンディングボックス編集モードを抜ける
+
 ### 3_Instance_Tracking.py
 - SAM2を用いて、Detection2Dで検出したボックスをプロンプトとして各インスタンスのマスクとtrack_idを取得する画面。アルゴリズム詳細については`webapp/inference/CLAUDE.md`の`Instance Tracking`参照
 - プロンプトに使える（`status='succeeded'`の）Detection2Dのrunが無い場合、「先に 2D Object Detection を実行してください。」という警告と2_Detection2D.pyへのリンクのみ表示し、以降のUIを表示しない
 - 画面上部はparam_col（2）, map_col（1）で左右に分割
 - param_col上部の「Inference Parameters」エクスパンダーに推論パラメータを選択するUIを設置
-    - Box Prompt（タブの外）: プロンプトとして渡すDetection2Dのボックス。`detection_2d_params`テーブルの`status='succeeded'`のレコードを、開始時刻・ボックス数・Sample Intervalと共にラジオボタン付きでリスト表示する。デフォルトでは`started_at`が最新のものを選択
+    - Box Prompt（タブの外）: プロンプトとして渡すDetection2Dのボックスを指定するラジオボタン。`detection_2d_params`テーブルの`status='succeeded'`のレコードを、開始時刻・ボックス数・Sample Intervalと共にラジオボタン付きでリスト表示し、当該シーンにmanualのレコードが存在する場合は"manual"もリストに追加。manualが存在する場合はこれをデフォルト選択とし、存在しない場合は`started_at`が最新のrunをデフォルト選択とする。
+    - Prioritize Manual（タブの外）: Detection2Dの推論runのボックスとmanual編集ボックスどちらを指定するチェクボックス。これとBox Promptラジオボタンの選択に応じて、UIとInstance Tracking実行時に渡すDetection2Dのボックスを以下のように変化させる
+        - ラジオボタンでmanualを選択している場合: manualの結果のみを使用。intervalが未指定なので、Intervalという名前のnumber_imputを表示して指定できるようにする（デフォルト値は`settings.DET2D_DEFAULT_SAMPLE_INTERVAL`を使用）。対象となる全てのフレームのレコードが`detection_2d_manual_frames`に存在する場合のみ、後述の「Run Inference」ボタンを有効化する
+        - ラジオボタンでrunを選択し、Prioritize manuaをチェックしている場合: ``status="reviewed"または"approved"のレコードが存在するフレームはmanualのバウンディングボックスを使用し、存在しないフレームはrunで推論したバウンディングボックスを使用
+        - ラジオボタンでrunを選択し、「Prioritize manual」をチェックしていない場合: 全てのフレームでrunで推論したバウンディングボックスを使用
     - Instance Trackingタブ
         - Sweeps per Sample: トラッキングに使用する画像のSampleあたりsweep数（1ならキーフレームのみを使用。非キーフレームは伝播にのみ使う。デフォルト値`settings.DEFAULT_TRACKING_NUM_SWEEPS`）。`settings.CAM_FRAMES_PER_SAMPLE`を上限としたnumber_input
     - Track ID Inheritanceタブ
