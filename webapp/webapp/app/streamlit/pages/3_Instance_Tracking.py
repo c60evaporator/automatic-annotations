@@ -15,6 +15,9 @@ import streamlit as st
 
 from app.core.config import get_settings
 from app.models.ann_intermediate import (
+    BOX_PROMPT_SOURCE_MANUAL,
+    BOX_PROMPT_SOURCE_RUN,
+    BOX_PROMPT_SOURCE_RUN_PRIORITIZED,
     IOU_LABEL_MATCHES,
     IOU_METHODS,
     TRACK_ID_INHERITANCE_FB,
@@ -29,9 +32,12 @@ from app.services.inference_client import (
     submit_instance_tracking,
 )
 from app.services.frame_image import get_keyframe_image
+from app.services import detection2d_manual_service as manual_svc
 from app.services.instance_tracking_service import (
     build_tracking_payload,
+    check_manual_coverage,
     delete_run,
+    load_prompt_boxes,
     resolve_display_run,
     save_tracking_run,
 )
@@ -112,9 +118,12 @@ if RESULTS not in st.session_state:
         st.session_state[RESULTS] = {}
         st.session_state[VIEW_RUN_ID] = None
 
-# プロンプトに使える Detection2D run
+# プロンプトに使える Detection2D run と manual
 prompt_runs = list_prompt_detection_runs(dataset_id, scene_token)
-if not prompt_runs:
+manual_summary = manual_svc.summarize(dataset_id, scene_token)
+has_manual = manual_summary["nbr_frames"] > 0
+PROMPT_MANUAL = "__manual__"
+if not prompt_runs and not has_manual:
     st.warning(
         "プロンプトに使える 2D 検出結果がありません。"
         "先に 2D Object Detection を実行してください。"
@@ -139,13 +148,63 @@ with param_col:
 
         prompt_ids = [r["id"] for r in prompt_runs]
         prompt_labels = {r["id"]: _prompt_label(r) for r in prompt_runs}
-        # 既定は started_at が最新のもの（list は新しい順で返る）
+        if has_manual:
+            n_confirmed = (manual_summary["by_status"].get("reviewed", 0)
+                           + manual_summary["by_status"].get("approved", 0))
+            prompt_ids = [PROMPT_MANUAL] + prompt_ids
+            prompt_labels[PROMPT_MANUAL] = (
+                f":orange-background[**✏️ manual**]  {manual_summary['nbr_frames']} frames  "
+                f"{manual_summary['nbr_boxes']} boxes  reviewed={n_confirmed}"
+            )
+        # 既定は manual、無ければ started_at が最新の run（list は新しい順で返る）。
+        # manual の有無で選択肢が変わるので、key を分けて既定に戻す
         selected_prompt_id = st.radio(
             "Box Prompt", prompt_ids, index=0,
             format_func=lambda rid: prompt_labels[rid],
             label_visibility="collapsed",
+            key=f"_w_tracking_box_prompt_{int(has_manual)}",
         )
-        selected_prompt = next(r for r in prompt_runs if r["id"] == selected_prompt_id)
+        use_manual_only = selected_prompt_id == PROMPT_MANUAL
+        selected_prompt = (
+            None if use_manual_only
+            else next(r for r in prompt_runs if r["id"] == selected_prompt_id)
+        )
+
+        prioritize_manual = st.checkbox(
+            "Prioritize Manual", value=True,
+            disabled=use_manual_only or not has_manual,
+            help=("run を選んでいるとき、reviewed / approved の manual フレームは "
+                  "manual のボックスを、それ以外のフレームは run のボックスを使う"),
+        )
+        manual_missing = 0
+        if use_manual_only:
+            st.markdown("**Interval**")
+            prompt_interval = int(st.number_input(
+                "Interval", min_value=1,
+                value=settings.DET2D_DEFAULT_SAMPLE_INTERVAL, step=1,
+                label_visibility="collapsed",
+                help="manual のボックスをプロンプトとして与える sample の間隔",
+            ))
+            n_target, manual_missing = check_manual_coverage(
+                dataset_id, scene_token, prompt_interval
+            )
+            if manual_missing:
+                st.warning(
+                    f"対象 {n_target} 画像のうち {manual_missing} 画像に manual フレームが"
+                    "ありません。Detection2D の manual 編集（Fill From Run）で埋めるか、"
+                    "Interval を変えてください"
+                )
+            else:
+                st.caption(f"対象 {n_target} 画像すべてに manual フレームがあります")
+            box_prompt_source = BOX_PROMPT_SOURCE_MANUAL
+            detection_run_id = None
+        else:
+            prompt_interval = selected_prompt["sample_interval"]
+            box_prompt_source = (
+                BOX_PROMPT_SOURCE_RUN_PRIORITIZED if has_manual and prioritize_manual
+                else BOX_PROMPT_SOURCE_RUN
+            )
+            detection_run_id = selected_prompt_id
 
         # Box Prompt はタブの外（どの処理にも共通の入力）
         tracking_tab, inheritance_tab, miss_merge_tab = st.tabs(
@@ -264,8 +323,9 @@ def _save_completed_job(job: dict) -> None:
             dataset_id, scene_token,
             job=job,
             instances_by_frame=st.session_state[RESULTS],
-            detection_run_id=selected_prompt_id,
-            sample_interval=selected_prompt["sample_interval"],
+            detection_run_id=detection_run_id,
+            sample_interval=prompt_interval,
+            box_prompt_source=box_prompt_source,
             num_sweeps=int(num_sweeps),
             iou_threshold=float(iou_threshold),
             iou_method=iou_method,
@@ -286,9 +346,19 @@ def _save_completed_job(job: dict) -> None:
 
 with param_col:
     with st.container(border=True):
+        prompt_desc = {
+            BOX_PROMPT_SOURCE_MANUAL: f"prompt=manual {manual_summary['nbr_boxes']} boxes",
+            BOX_PROMPT_SOURCE_RUN_PRIORITIZED: (
+                f"prompt={selected_prompt['nbr_boxes']} boxes + manual優先"
+                if selected_prompt else ""
+            ),
+            BOX_PROMPT_SOURCE_RUN: (
+                f"prompt={selected_prompt['nbr_boxes']} boxes" if selected_prompt else ""
+            ),
+        }[box_prompt_source]
         st.caption(
-            f"prompt={selected_prompt['nbr_boxes']} boxes / "
-            f"interval={selected_prompt['sample_interval']} / "
+            f"{prompt_desc} / "
+            f"interval={prompt_interval} / "
             f"sweeps={num_sweeps} / iou={iou_threshold:g} {iou_method} "
             f"{iou_label_match} / {track_id_inheritance}"
             + (f" / miss merge iou={miss_merge_iou:g}" if miss_detection_merge else "")
@@ -297,14 +367,16 @@ with param_col:
 
         with run_col:
             if st.button("Run Inference", type="primary",
-                         disabled=bool(st.session_state.get(JOB_ID))):
+                         disabled=bool(st.session_state.get(JOB_ID)) or manual_missing > 0):
                 if not is_available():
                     st.error("推論サーバーに接続できません。")
                 else:
                     try:
                         payload = build_tracking_payload(
                             dataset_id, scene_token, dataset["dataroot"],
-                            detection_run_id=selected_prompt_id,
+                            detection_run_id=detection_run_id,
+                            box_prompt_source=box_prompt_source,
+                            sample_interval=prompt_interval,
                             num_sweeps=int(num_sweeps),
                             iou_threshold=float(iou_threshold),
                             iou_method=iou_method,
@@ -397,9 +469,13 @@ with param_col:
                           else "fwd")
                 if run.get("miss_detection_merge"):
                     method += "+miss"
+                prompt = {
+                    BOX_PROMPT_SOURCE_MANUAL: "  prompt=manual",
+                    BOX_PROMPT_SOURCE_RUN_PRIORITIZED: "  prompt=run+manual優先",
+                }.get(run.get("box_prompt_source"), "")
                 return (f"{mark}{started}  [{run['status']}]  "
                         f"{run['nbr_instances']} inst / {run['num_tracks']} tracks  "
-                        f"sweeps={run['num_sweeps']} {method}{refs}"
+                        f"sweeps={run['num_sweeps']} {method}{prompt}{refs}"
                         # tools/ の調査スクリプトに渡す ID
                         f"  run={run['id']}")
 
@@ -446,7 +522,7 @@ view_run_info = next(
 )
 display_interval = (
     view_run_info["sample_interval"] if view_run_info
-    else selected_prompt["sample_interval"]
+    else prompt_interval
 )
 # プロンプトを与えた sample（＝伝播と推論の両方が存在する sample）
 interval_sample_indices = get_skipped_sample_indices(len(samples), display_interval)
@@ -520,9 +596,20 @@ view_run_id = st.session_state.get(VIEW_RUN_ID)
 prompt_boxes_by_frame: dict[str, list[dict]] = {}
 if view_run_id:
     run_info = next((r for r in runs if r["id"] == view_run_id), None)
-    if run_info and run_info.get("detection_2d_params_id"):
-        prompt_boxes_by_frame = load_detection_run_boxes(
-            run_info["detection_2d_params_id"]
+    run_source = (run_info or {}).get("box_prompt_source") or BOX_PROMPT_SOURCE_RUN
+    if run_info and run_source == BOX_PROMPT_SOURCE_RUN:
+        if run_info.get("detection_2d_params_id"):
+            prompt_boxes_by_frame = load_detection_run_boxes(
+                run_info["detection_2d_params_id"]
+            )
+    elif run_info:
+        # manual を使った run は、現在の manual から組み直す
+        # （run の実行後に manual を編集していれば、その編集が反映される）
+        prompt_boxes_by_frame = load_prompt_boxes(
+            dataset_id, scene_token,
+            box_prompt_source=run_source,
+            detection_run_id=run_info.get("detection_2d_params_id"),
+            sample_interval=run_info["sample_interval"],
         )
 
 items = []

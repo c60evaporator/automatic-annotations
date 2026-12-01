@@ -142,7 +142,7 @@ manual編集モードは、以下のようなUIとする
 
 ### 3_Instance_Tracking.py
 - SAM2を用いて、Detection2Dで検出したボックスをプロンプトとして各インスタンスのマスクとtrack_idを取得する画面。アルゴリズム詳細については`webapp/inference/CLAUDE.md`の`Instance Tracking`参照
-- プロンプトに使える（`status='succeeded'`の）Detection2Dのrunが無い場合、「先に 2D Object Detection を実行してください。」という警告と2_Detection2D.pyへのリンクのみ表示し、以降のUIを表示しない
+- プロンプトに使える（`status='succeeded'`の）Detection2Dのrunもmanual編集レコードも無い場合、「先に 2D Object Detection を実行してください。」という警告と2_Detection2D.pyへのリンクのみ表示し、以降のUIを表示しない
 - 画面上部はparam_col（2）, map_col（1）で左右に分割
 - param_col上部の「Inference Parameters」エクスパンダーに推論パラメータを選択するUIを設置
     - Box Prompt（タブの外）: プロンプトとして渡すDetection2Dのボックスを指定するラジオボタン。`detection_2d_params`テーブルの`status='succeeded'`のレコードを、開始時刻・ボックス数・Sample Intervalと共にラジオボタン付きでリスト表示し、当該シーンにmanualのレコードが存在する場合は"manual"もリストに追加。manualが存在する場合はこれをデフォルト選択とし、存在しない場合は`started_at`が最新のrunをデフォルト選択とする。
@@ -150,6 +150,8 @@ manual編集モードは、以下のようなUIとする
         - ラジオボタンでmanualを選択している場合: manualの結果のみを使用。intervalが未指定なので、Intervalという名前のnumber_inputを表示して指定できるようにする（デフォルト値は`settings.DET2D_DEFAULT_SAMPLE_INTERVAL`を使用）。対象となる全てのフレームのレコードが`detection_2d_manual_frames`に存在する場合のみ、後述の「Run Inference」ボタンを有効化する
         - ラジオボタンでrunを選択し、Prioritize Manualをチェックしている場合: `detection_2d_manual_frames`テーブルにstatusが"reviewed"または"approved"のレコードが存在するフレームはmanualのバウンディングボックスを使用し、存在しないフレームはrunで推論したバウンディングボックスを使用
         - ラジオボタンでrunを選択し、「Prioritize manual」をチェックしていない場合: 全てのフレームでrunで推論したバウンディングボックスを使用
+        - manualを選択しているとき、およびmanual編集レコードが無いときはPrioritize Manualを無効化する。manual選択時は、Intervalの下に対象画像のうちmanualフレームが欠けている数を警告表示する
+        - runには、使ったボックスの出所（`instance_tracking_2d_params.box_prompt_source`。"run" / "run_prioritized" / "manual"）を保存する。manualのみのときは`detection_2d_params_id`をNULLにし、`sample_interval`にIntervalの値を保存する。プロンプト由来のインスタンスには、元のボックスに応じて`detection_2d_id`か`manual_box_id`を記録する
     - Instance Trackingタブ
         - Sweeps per Sample: トラッキングに使用する画像のSampleあたりsweep数（1ならキーフレームのみを使用。非キーフレームは伝播にのみ使う。デフォルト値`settings.DEFAULT_TRACKING_NUM_SWEEPS`）。`settings.CAM_FRAMES_PER_SAMPLE`を上限としたnumber_input
     - Track ID Inheritanceタブ
@@ -170,7 +172,7 @@ manual編集モードは、以下のようなUIとする
     - 推論が終了したら、即時に自動保存（失敗・キャンセルしたrunも`status`付きで残す）
     - 保存は上書きではなくレコード追加として行う。保存後、同じ(dataset_id, scene_token)のrunが`settings.TRACKING_MAX_RUNS_PER_SCENE`件を超えていれば、新しい順に上限件数を残し、それより古いrunのうち`depth_estimation_params`から参照されておらず実行中でもないものを削除する（CASCADEで紐づく`instance_tracking_2ds`テーブルのレコードも削除される）
     - 保存は1トランザクションで一括追加（キャンセル時の後始末が楽になる）
-- `instance_tracking_2d_params`テーブルに当該Sceneのレコードがあれば、param_col中央下部の「保存済みの推論結果（N 件）」エクスパンダーに、ラジオボタン付きでレコード一覧をリスト表示する。各行には表示中のrunを示す「★」、開始時刻、`status`、インスタンス数・トラック数、Sweeps per Sample、方式（fwd / fwd+bwd。Miss Detection Track Mergeを行ったrunは+miss）、参照している`depth_estimation_params`の件数（参照されている場合のみ）、run IDを表示する。リストの下には「この run を表示」と「削除」ボタンを設置し、押すと以下のように動作する
+- `instance_tracking_2d_params`テーブルに当該Sceneのレコードがあれば、param_col中央下部の「保存済みの推論結果（N 件）」エクスパンダーに、ラジオボタン付きでレコード一覧をリスト表示する。各行には表示中のrunを示す「★」、開始時刻、`status`、インスタンス数・トラック数、Sweeps per Sample、方式（fwd / fwd+bwd。Miss Detection Track Mergeを行ったrunは+miss）、プロンプトにmanualを使ったrunはその出所（prompt=manual / prompt=run+manual優先）、参照している`depth_estimation_params`の件数（参照されている場合のみ）、run IDを表示する。リストの下には「この run を表示」と「削除」ボタンを設置し、押すと以下のように動作する
     - 「この run を表示」ボタン: 押すと後述のview_colで表示されるインスタンスマスク等の情報をラジオボタン選択したレコードのものに切り替える
     - 「削除」ボタン: 押すと選択した`instance_tracking_2d_params`テーブルのレコードと、CASCADEで紐づく`instance_tracking_2ds`テーブルのレコードも削除される。選択中のrunがDepth Estimationから参照されている場合は、「削除すると連鎖して消えます」という警告をボタンの上に表示する（CASCADEで紐づくDepth Boxfitting関係のレコードも削除されるため）
 - view_colに表示するrunは、推論実施前は「最新の成功した`depth_estimation_params`が参照しているrun → 最新の成功したrun」の優先順で決め、推論実施後は保存した推論結果のrunとする（「この run を表示」で切り替え可能）
@@ -189,7 +191,7 @@ manual編集モードは、以下のようなUIとする
             - continuous_idのとき: 左側の画像（Propagated）には前のSample Intervalから伝播したマスクを表示する（Show boxesでPromptを選択している場合も、ボックスは表示しない）。右側の画像（Prompt）には今回のSample Intervalで推論したマスクを表示する（Show boxesラジオボタンでPromptを選択している場合、プロンプトボックスは表示する）
             - forward_backward_matchingのとき: 左側の画像（Forward）にはForward方向トラッキングで伝播されたマスクを、右側の画像（Backward）にはBackward方向トラッキングで伝播されたマスクを表示する。プロンプトボックスを与えるフレーム（Sample Interval間隔で存在）は2つのブロックに重複して所属するため、2種類のBackwardおよびForwardマスクが存在することとなるが、左側の画像（Forward）にはプロンプトを与えて得られたマスク（前のブロックからForward伝播されたマスクではない）を、右側の画像（Backward）にはそのブロックの最後のフレームからBackward伝播されてきたマスク（プロンプトを与えて得られたマスクではない）を表示する。Show boxesラジオボタンでPromptを選択している場合、左側の画像（Forward）にプロンプトボックスを表示する。
     - Show boxesラジオボタン: 画像上でのバウンディングボックスの表示方法を指定する。以下の選択肢を持つ（デフォルトはPrompt）
-        - Prompt: プロンプトとして与えたbox（表示中のrunが参照するDetection2Dのrunのボックス。Sample Intervalで選ばれたSampleでしか表示されないことになる）
+        - Prompt: プロンプトとして与えたbox（表示中のrunが参照するDetection2Dのrunのボックス。Sample Intervalで選ばれたSampleでしか表示されないことになる）。manualを使ったrunでは、runの`box_prompt_source`に従って現在のmanualボックスから組み直して表示する（run実行後にmanualを編集していれば、その編集後のボックスが表示される）
         - Instance: インスタンスマスクの外接矩形（全Sampleにおいて表示される）
         - None: バウンディングボックスを表示しない
     - Colorラジオボタン: マスクとバウンディングボックスの表示色の決め方選択。以下の選択肢を持つ（デフォルトはLabel）
