@@ -17,6 +17,7 @@ from sqlalchemy import delete, desc, func, insert, select, update
 from sqlalchemy.orm import Session
 
 from app.models.ann_intermediate import (
+    BOX_PROMPT_SOURCE_RUN,
     INSTANCE_ORIGIN_PROMPT,
     RUN_STATUS_RUNNING,
     RUN_STATUS_SUCCEEDED,
@@ -44,7 +45,8 @@ class InstanceTrackingRepository:
         dataset_id: str,
         scene_token: str,
         *,
-        detection_2d_params_id: str,
+        detection_2d_params_id: str | None,
+        box_prompt_source: str = BOX_PROMPT_SOURCE_RUN,
         model_name: str,
         sample_interval: int,
         num_sweeps: int,
@@ -62,7 +64,8 @@ class InstanceTrackingRepository:
 
         sample_interval は入力にした Detection2D run から引き継ぐ。
         トラッキングは検出のプロンプト間隔でしか区切れないため、
-        独立に持たせると食い違う。
+        独立に持たせると食い違う。manual のみをプロンプトにした場合は
+        detection_2d_params_id を None にし、sample_interval は UI で指定した値を渡す。
         """
         params_id = str(uuid.uuid4())
         self.session.execute(insert(InstanceTracking2DParams.__table__), [{
@@ -70,6 +73,7 @@ class InstanceTrackingRepository:
             "dataset_id": dataset_id,
             "scene_token": scene_token,
             "detection_2d_params_id": detection_2d_params_id,
+            "box_prompt_source": box_prompt_source,
             "model_name": model_name,
             "sample_interval": sample_interval,
             "num_sweeps": num_sweeps,
@@ -134,6 +138,7 @@ class InstanceTrackingRepository:
                     "sample_data_token": sample_data_token,
                     "instance_tracking_2d_params_id": params_id,
                     "detection_2d_id": inst.get("detection_2d_id"),
+                    "manual_box_id": inst.get("manual_box_id"),
                     "track_id": str(inst["track_id"]),
                     "origin": inst.get("origin", INSTANCE_ORIGIN_PROMPT),
                     # forward_backward_matching では 1 フレーム 1 トラックに
@@ -316,6 +321,7 @@ class InstanceTrackingRepository:
             InstanceTracking2D.xmin, InstanceTracking2D.ymin,
             InstanceTracking2D.xmax, InstanceTracking2D.ymax,
             InstanceTracking2D.detection_2d_id,
+            InstanceTracking2D.manual_box_id,
             InstanceTracking2D.manually_modified,
             InstanceTracking2D.origin,
             InstanceTracking2D.is_selected,
@@ -338,6 +344,7 @@ class InstanceTrackingRepository:
                 "xmin": r["xmin"], "ymin": r["ymin"],
                 "xmax": r["xmax"], "ymax": r["ymax"],
                 "detection_2d_id": r["detection_2d_id"],
+                "manual_box_id": r["manual_box_id"],
                 "manually_modified": r["manually_modified"],
                 "origin": r["origin"],
                 "is_selected": r["is_selected"],
@@ -397,6 +404,7 @@ def _run_to_dict(row: InstanceTracking2DParams) -> dict[str, Any]:
         "dataset_id": row.dataset_id,
         "scene_token": row.scene_token,
         "detection_2d_params_id": row.detection_2d_params_id,
+        "box_prompt_source": row.box_prompt_source,
         "model_name": row.model_name,
         "sample_interval": row.sample_interval,
         "num_sweeps": row.num_sweeps,

@@ -70,22 +70,23 @@ project-root/
     │       │   ├── annotation.py            # Category, Attribute, Visibility, Instance, SampleAnnotation, annotation_attribute, SOURCE_* 定数
     │       │   ├── sensor.py                # Sensor, CalibratedSensor, EgoPose, SampleData
     │       │   ├── map.py                   # MapMeta
-    │       │   └── ann_intermediate.py      # 自動アノテーションの中間出力（Detection2DParams, Detection2D, InstanceTracking2DParams, InstanceTracking2D, DepthEstimationParams, DepthEstimation, LidarPointcloud, BoxFitting3D）
+    │       │   └── ann_intermediate.py      # 自動アノテーションの中間出力（Detection2DParams, Detection2D, Detection2DManualFrame, Detection2DManualBox, InstanceTracking2DParams, InstanceTracking2D, DepthEstimationParams, DepthEstimation, LidarPointcloud, BoxFitting3D）
     │       ├── repositories/                # DBアクセスの抽象化（クエリの責務）。戻り値は必ず dict
     │       │   ├── dataset.py               # データセット単位のクエリ
     │       │   ├── scene.py                 # シーン単位のクエリ
     │       │   ├── sensor.py                # センサーフレーム単位のクエリ
     │       │   ├── annotation.py            # アノテーション単位のクエリ
     │       │   ├── detection2d.py           # 2D検出 run と結果のクエリ
+    │       │   ├── detection2d_manual.py    # manual 編集した 2D ボックス（フレーム単位）のクエリ
     │       │   ├── instance_tracking.py     # Instance Tracking run と結果のクエリ
     │       │   ├── depth_boxfitting.py      # 深度推定＋Box Fitting run と結果のクエリ
     │       │   └── nuscenes_export.py       # エクスポート対象行の取り出し
     │       ├── services/                    # ビジネスロジック層（Streamlit非依存。frame_image.py のみキャッシュ付き）
     │       │   ├── inference_client.py      # 推論サーバーとの通信（ジョブ投入・ポーリング・キャンセル・refilter）
     │       │   ├── detection2d_service.py   # 2D検出 run の保存と読み出し
+    │       │   ├── detection2d_manual_service.py # manual 編集した 2D ボックスの作成・編集・run からの取り込み
     │       │   ├── instance_tracking_service.py # Instance Tracking run の保存と読み出し
     │       │   ├── depth_boxfitting_service.py  # 深度推定＋Box Fitting run の保存と読み出し（Instance/SampleAnnotation の prev/next チェーン構築を含む）
-    │       │   ├── manual_merge.py          # 再実行時に手修正ボックスを引き継ぐ
     │       │   ├── box_orientation_service.py   # ボックス向き推定ジョブの実行と結果の保存（fit_metrics）
     │       │   ├── nuscenes_export_service.py   # nuScenes 形式エクスポート（出力対象のみで prev/next を張り直す）
     │       │   ├── label_service.py         # ラベル体系の変換
@@ -105,6 +106,7 @@ project-root/
     │           ├── main.py                  # メインページ（データセット選択）
     │           ├── state.py                 # セッション状態管理・ページガード（require_*）
     │           ├── data_access.py           # @st.cache_data 付きのデータ取得（clear_caches）
+    │           ├── det2d_manual_mode.py     # Detection2D ページの manual 編集モード（2_Detection2D.py から呼ぶ）
     │           ├── pages/
     │           │   ├── 1_Scene_Selection.py
     │           │   ├── 2_Detection2D.py
@@ -115,6 +117,7 @@ project-root/
     │               ├── basemap.py           # シーンに対応する basemap の解決
     │               ├── waypoint_viewer.py   # basemap 上の自車軌跡
     │               ├── det2d_viewer.py      # 2D bounding box の描画
+    │               ├── bbox_editor/         # 2D bounding box の編集（Components v2。editor.js / editor.css）
     │               ├── instance_tracking_viewer.py # インスタンスマスク・トラックの描画
     │               ├── depth_viewer.py      # 深度マップの可視化
     │               ├── pointcloud_viewer.py # 点群の 3D 表示（Plotly）

@@ -102,6 +102,39 @@ BOXFIT_STATUSES = (
     BOXFIT_STATUS_MERGED,
 )
 
+# manual 編集フレームの確認状態。
+#   auto-annotated : run から引き継いだだけで、人が確認していない
+#   reviewed       : 作業者が確認して確定した
+#   approved       : 上位者が承認した（チーム機能ができるまでは使わない）
+MANUAL_STATUS_AUTO_ANNOTATED = "auto-annotated"
+MANUAL_STATUS_REVIEWED = "reviewed"
+MANUAL_STATUS_APPROVED = "approved"
+MANUAL_STATUSES = (
+    MANUAL_STATUS_AUTO_ANNOTATED,
+    MANUAL_STATUS_REVIEWED,
+    MANUAL_STATUS_APPROVED,
+)
+# Instance Tracking の Prioritize Manual で manual を優先するフレームの状態
+MANUAL_STATUSES_CONFIRMED = (MANUAL_STATUS_REVIEWED, MANUAL_STATUS_APPROVED)
+
+# Instance Tracking のプロンプトの出所
+#   run             : Detection2D の run のボックスのみ
+#   manual          : manual 編集ボックスのみ
+#   run_prioritized : run を基本に、確定済みの manual フレームは manual を使う
+BOX_PROMPT_SOURCE_RUN = "run"
+BOX_PROMPT_SOURCE_MANUAL = "manual"
+BOX_PROMPT_SOURCE_RUN_PRIORITIZED = "run_prioritized"
+BOX_PROMPT_SOURCES = (
+    BOX_PROMPT_SOURCE_RUN,
+    BOX_PROMPT_SOURCE_MANUAL,
+    BOX_PROMPT_SOURCE_RUN_PRIORITIZED,
+)
+# manual を入力に使った出所（Delete Scene Boxes の警告判定に使う）
+BOX_PROMPT_SOURCES_USING_MANUAL = (
+    BOX_PROMPT_SOURCE_MANUAL,
+    BOX_PROMPT_SOURCE_RUN_PRIORITIZED,
+)
+
 # トラッキングの track_id 引き継ぎ判定に使う IoU の計算方法
 IOU_METHOD_BOX = "box"     # マスクの外接矩形どうしの IoU
 IOU_METHOD_MASK = "mask"   # マスクどうしの IoU
@@ -233,10 +266,6 @@ class Detection2D(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
-    # UI 上で手修正されたか
-    manually_modified: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=text("0")
-    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
@@ -249,6 +278,83 @@ class Detection2D(Base):
     instance_tracking_2ds: Mapped[list["InstanceTracking2D"]] = relationship(
         back_populates="detection_2d",
         passive_deletes=True,
+    )
+
+
+class Detection2DManualFrame(Base):
+    """manual 編集した 2D ボックスのフレーム（1 カメラ画像）単位の確定状態.
+
+    推論 run とは独立に持ち、1 フレームに 1 行だけ存在する。
+    ボックスが 0 個の行は「このフレームには物体が無い」と確定した状態を表す
+    （行が無い＝manual が無い、と区別するためにフレーム行を持つ）。
+    """
+    __tablename__ = "detection_2d_manual_frames"
+    __table_args__ = (
+        Index("ix_detection_2d_manual_frames_scene_status", "scene_token", "status"),
+    )
+    # Columns
+    id:         Mapped[str] = mapped_column(String, primary_key=True)
+    dataset_id: Mapped[str] = mapped_column(
+        ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    scene_token: Mapped[str] = mapped_column(
+        ForeignKey("scenes.token", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # 1 フレーム 1 行の制約
+    sample_data_token: Mapped[str] = mapped_column(
+        ForeignKey("sample_data.token", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    # 確認状態（MANUAL_STATUS_*）
+    status: Mapped[str] = mapped_column(
+        String, nullable=False, server_default=text(f"'{MANUAL_STATUS_AUTO_ANNOTATED}'")
+    )
+    # ボックスを引き継いだ run（履歴用。run を消しても manual は残す）
+    source_params_id: Mapped[str | None] = mapped_column(
+        ForeignKey("detection_2d_params.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+    # Relationships
+    dataset: Mapped["Dataset"] = relationship()
+    scene:   Mapped["Scene"]   = relationship()
+    manual_boxes: Mapped[list["Detection2DManualBox"]] = relationship(
+        back_populates="manual_frame",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class Detection2DManualBox(Base):
+    """manual 編集した 2D ボックス（画像ピクセル座標）"""
+    __tablename__ = "detection_2d_manual_boxes"
+    # Columns
+    id:         Mapped[str] = mapped_column(String, primary_key=True)
+    dataset_id: Mapped[str] = mapped_column(
+        ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    manual_frame_id: Mapped[str] = mapped_column(
+        ForeignKey("detection_2d_manual_frames.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    xmin:  Mapped[int] = mapped_column(Integer, nullable=False)
+    ymin:  Mapped[int] = mapped_column(Integer, nullable=False)
+    xmax:  Mapped[int] = mapped_column(Integer, nullable=False)
+    ymax:  Mapped[int] = mapped_column(Integer, nullable=False)
+    label: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+    # Relationships
+    dataset: Mapped["Dataset"] = relationship()
+    manual_frame: Mapped["Detection2DManualFrame"] = relationship(
+        back_populates="manual_boxes"
     )
 
 
@@ -275,12 +381,18 @@ class InstanceTracking2DParams(Base):
     scene_token: Mapped[str] = mapped_column(
         ForeignKey("scenes.token", ondelete="CASCADE"), nullable=False, index=True
     )
-    # プロンプトとして使用した検出結果の実行単位（系譜）
-    detection_2d_params_id: Mapped[str] = mapped_column(
-        ForeignKey("detection_2d_params.id", ondelete="CASCADE"), nullable=False, index=True
+    # プロンプトとして使用した検出結果の実行単位（系譜）。
+    # manual のボックスだけをプロンプトにした場合は NULL
+    detection_2d_params_id: Mapped[str | None] = mapped_column(
+        ForeignKey("detection_2d_params.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    # プロンプトの出所（BOX_PROMPT_SOURCE_*）
+    box_prompt_source: Mapped[str] = mapped_column(
+        String, nullable=False, server_default=text(f"'{BOX_PROMPT_SOURCE_RUN}'")
     )
     model_name: Mapped[str] = mapped_column(String, nullable=False)  # 'facebook/sam2.1-hiera-large' 等
     # プロンプトを与える間隔。Detection2D の run から引き継ぐ
+    # （manual のみの場合は UI で指定した値）
     sample_interval: Mapped[int] = mapped_column(Integer, nullable=False)
     # 1 sample あたり何フレーム使うか（1 ならキーフレームのみ）。
     # 非キーフレームは伝播の精度を上げるために使い、結果自体は表示に使わない
@@ -333,7 +445,7 @@ class InstanceTracking2DParams(Base):
     # Relationships
     dataset: Mapped["Dataset"] = relationship()
     scene:   Mapped["Scene"]   = relationship()
-    detection_2d_params: Mapped["Detection2DParams"] = relationship(
+    detection_2d_params: Mapped["Detection2DParams | None"] = relationship(
         back_populates="instance_tracking_params"
     )
     instance_tracking_2ds: Mapped[list["InstanceTracking2D"]] = relationship(
@@ -391,6 +503,10 @@ class InstanceTracking2D(Base):
     # プロンプトとして与えた検出ボックス（トラック継続フレームでは NULL）
     detection_2d_id: Mapped[str | None] = mapped_column(
         ForeignKey("detection_2ds.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # プロンプトとして与えた manual ボックス（manual を使ったフレームのみ）
+    manual_box_id: Mapped[str | None] = mapped_column(
+        ForeignKey("detection_2d_manual_boxes.id", ondelete="SET NULL"), nullable=True, index=True
     )
     # 実行単位内で一意なトラック識別子（カメラ channel を跨がない前提）
     track_id: Mapped[str] = mapped_column(String, nullable=False)

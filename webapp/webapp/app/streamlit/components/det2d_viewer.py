@@ -455,6 +455,21 @@ def render_label_legend(
     return enabled
 
 
+def render_color_legend(
+    labels: Sequence[str], counts: dict[str, int] | None = None
+) -> None:
+    """チェックボックスなしの色見本の凡例（manual 編集モード用）."""
+    if not labels:
+        st.caption("ボックスがありません")
+        return
+    rows = "".join(
+        f'<div style="height:{LEGEND_ROW_HEIGHT + 0.4}rem;">'
+        f"{_chip(label, (counts or {}).get(label))}</div>"
+        for label in labels
+    )
+    st.markdown(f"<div>{rows}</div>", unsafe_allow_html=True)
+
+
 def labels_in_items(
     items: Iterable[dict[str, Any]], *, min_score: float = 0.0
 ) -> list[str]:

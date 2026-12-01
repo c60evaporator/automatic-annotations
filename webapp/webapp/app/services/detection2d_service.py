@@ -18,7 +18,6 @@ from app.models.ann_intermediate import (
 )
 from app.repositories.detection2d import Detection2DRepository
 from app.services.label_service import label_groups
-from app.services.manual_merge import merge_manual_boxes_by_frame
 
 logger = get_logger(__name__)
 
@@ -41,15 +40,15 @@ def save_detection_run(
     nms_same_class_ious: dict[str, float],
     nms_cross_class_iou: float,
     model_name: str,
-    inherit_from_params_id: str | None = None,
 ) -> str:
     """完了したジョブの結果を 1 run として保存する.
 
     Args:
         job: 推論サーバーから受け取ったジョブ情報（status/processed 等）
         boxes_by_frame: {sample_data_token: [box, ...]}
-        inherit_from_params_id: 手修正を引き継ぐ元の run。
-            表示に使っている run を渡す。None なら引き継がない。
+
+    手修正は manual テーブル（detection2d_manual_service）で run とは独立に持つため、
+    ここでは引き継がない。
 
     Returns:
         作成した run の id。
@@ -61,22 +60,6 @@ def save_detection_run(
     # 後から config を変えても過去の run の解釈が変わらないようにするため
     with session_scope() as session:
         repo = Detection2DRepository(session)
-
-        # 手修正の引き継ぎ。参照する run が消えていても落ちないようにする
-        merged = boxes_by_frame
-        if inherit_from_params_id:
-            manual = repo.list_boxes_by_run(
-                inherit_from_params_id, manual_only=True
-            )
-            if manual:
-                merged = merge_manual_boxes_by_frame(
-                    boxes_by_frame, manual, settings.DET2D_MANUAL_REPLACE_IOU
-                )
-                logger.info(
-                    "inherited %d manual boxes from run %s",
-                    sum(len(v) for v in manual.values()), inherit_from_params_id,
-                )
-
         params_id = repo.create_run(
             dataset_id, scene_token,
             model_name=model_name,
@@ -91,7 +74,7 @@ def save_detection_run(
             nms_cross_class_ious={g: nms_cross_class_iou for g in label_groups()},
             status=status,
         )
-        saved = repo.save_boxes(params_id, dataset_id, merged)
+        saved = repo.save_boxes(params_id, dataset_id, boxes_by_frame)
         repo.finish_run(
             params_id,
             status=status,

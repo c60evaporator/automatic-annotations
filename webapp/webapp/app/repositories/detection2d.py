@@ -109,8 +109,7 @@ class Detection2DRepository:
 
         Args:
             boxes_by_frame: {sample_data_token: [box, ...]}
-                box は xmin/ymin/xmax/ymax/label/score と、
-                任意で manually_modified を持つ
+                box は xmin/ymin/xmax/ymax/label/score 等を持つ
 
         Returns:
             保存した行数。
@@ -135,7 +134,6 @@ class Detection2DRepository:
                     "deleted_by": box.get("deleted_by"),
                     "is_deleted": bool(box.get("is_deleted", False)),
                     "score": box.get("score"),
-                    "manually_modified": bool(box.get("manually_modified", False)),
                 })
 
         if not rows:
@@ -257,14 +255,11 @@ class Detection2DRepository:
         self,
         params_id: str,
         *,
-        manual_only: bool = False,
         include_deleted: bool = False,
     ) -> dict[str, list[dict[str, Any]]]:
         """run の検出結果を {sample_data_token: [box, ...]} で返す.
 
         Args:
-            manual_only: True なら手修正されたボックスだけ返す
-                （再実行時の引き継ぎに使う）
             include_deleted: SigLIP2 の再判定で論理削除されたボックスも含めるか。
                 **既定では除外する。** Instance Tracking 以降は
                 削除されたボックスを使わないため、既定を安全側に寄せている。
@@ -279,12 +274,9 @@ class Detection2DRepository:
             Detection2D.detection_label, Detection2D.reclassified_as,
             Detection2D.is_deleted, Detection2D.deleted_by,
             Detection2D.score,
-            Detection2D.manually_modified,
         ).where(Detection2D.detection_2d_params_id == params_id)
         if not include_deleted:
             stmt = stmt.where(Detection2D.is_deleted.is_(False))
-        if manual_only:
-            stmt = stmt.where(Detection2D.manually_modified.is_(True))
 
         result: dict[str, list[dict[str, Any]]] = {}
         for r in self.session.execute(stmt).mappings():
@@ -298,7 +290,6 @@ class Detection2DRepository:
                 "deleted_by": r["deleted_by"],
                 "is_deleted": r["is_deleted"],
                 "score": r["score"],
-                "manually_modified": r["manually_modified"],
             })
         return result
 

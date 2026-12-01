@@ -1,0 +1,38 @@
+.bbe-root {
+  position: relative;
+  width: 100%;
+  user-select: none;
+}
+.bbe-canvas {
+  display: block;
+  outline: none;
+  border-radius: 4px;
+  touch-action: none;
+}
+.bbe-canvas:focus-visible {
+  box-shadow: 0 0 0 2px var(--st-primary-color, #ff4b4b);
+}
+.bbe-toolbar {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.bbe-zoom {
+  font: 12px sans-serif;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.bbe-fit {
+  font: 12px sans-serif;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  border-radius: 4px;
+  padding: 2px 8px;
+  cursor: pointer;
+}

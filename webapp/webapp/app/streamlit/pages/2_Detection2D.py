@@ -12,6 +12,11 @@
 （ページ全体を st.rerun でループさせると、そのたびに
   画像の再デコードとテーブルの再構築が走って重い）
 
+## manual 編集
+
+manual 編集レコードがあれば、それを既定の表示対象にする（推論直後だけは推論結果）。
+「manual編集」でページ全体を manual 編集モード（det2d_manual_mode.py）に切り替える。
+
 ## ボックスの見せ方
 
 ラベル文字は画像に焼き込まない。1600x900 を2列で並べると潰れて読めない。
@@ -44,9 +49,12 @@ from app.services.detection2d_service import (
     resolve_display_run,
     save_detection_run,
 )
+from app.services import detection2d_manual_service as manual_svc
+from app.models.ann_intermediate import RUN_STATUS_SUCCEEDED
 from app.services.sample_service import get_skipped_sample_indices
 from app.services.frame_image import get_keyframe_image
 from app.streamlit import state as S
+from app.streamlit.det2d_manual_mode import render_manual_mode
 from app.streamlit.components.sample_token import render_sample_token
 from app.streamlit.components.det2d_viewer import (
     TEXT_MODES,
@@ -90,6 +98,12 @@ if config_problems:
         for msg in config_problems:
             st.write("-", msg)
 
+# manual 編集モード中は、通常の画面を出さずに編集画面だけを描く
+if st.session_state.get(S.DET2D_MANUAL_MODE):
+    render_manual_mode(dataset_id, scene_token, dataset, scene, samples, cam_sensors)
+    S.render_selection_sidebar(dataset_name=dataset["name"], scene_name=scene["name"])
+    st.stop()
+
 # ジョブ状態は session_state に置く。
 # job_id はシーンに紐づくので、シーンを変えたら state 側でクリアされる
 JOB_ID = S.DET2D_JOB_ID
@@ -107,14 +121,29 @@ SAVED_JOB_ID = S.DET2D_SAVED_JOB_ID
 VIEW_RUN_ID = S.DET2D_VIEW_RUN_ID
 
 st.session_state.setdefault(PARTIAL_SINCE, 0)
+MANUAL_VIEW = S.DET2D_VIEW_MANUAL
 
-# --- 初期表示: DB に保存済みの run から読み込む -------------------------------
-# 優先順は detection2d_service 側に記述（トラッキングの参照先 → 最新の成功 run）。
+
+def _load_view(view_id: str, include_deleted: bool) -> dict:
+    """表示対象（run または manual）のボックスを読む."""
+    if view_id == MANUAL_VIEW:
+        return manual_svc.load_boxes(dataset_id, scene_token)
+    return load_detection_run_boxes(view_id, include_deleted)
+
+
+manual_summary = manual_svc.summarize(dataset_id, scene_token)
+has_manual = manual_summary["nbr_frames"] > 0
+
+# --- 初期表示: DB に保存済みの manual / run から読み込む -----------------------
+# manual があればそれを優先する。無ければ detection2d_service 側の優先順
+# （トラッキングの参照先 → 最新の成功 run）。
 # 推論を実行した後は、その結果をそのまま表示し続ける
 if RESULTS not in st.session_state:
-    run_id, reason = resolve_display_run(dataset_id, scene_token)
+    run_id, reason = (MANUAL_VIEW, "manual") if has_manual else resolve_display_run(
+        dataset_id, scene_token
+    )
     if run_id:
-        st.session_state[RESULTS] = load_detection_run_boxes(run_id, show_deleted)
+        st.session_state[RESULTS] = _load_view(run_id, show_deleted)
         st.session_state[VIEW_RUN_ID] = run_id
     else:
         st.session_state[RESULTS] = {}
@@ -126,9 +155,7 @@ elif st.session_state.get(RESULTS_SHOW_DELETED) != show_deleted:
     # 表示中の run から読み直す（推論直後の未保存結果には効かない）
     view_run_id = st.session_state.get(VIEW_RUN_ID)
     if view_run_id:
-        st.session_state[RESULTS] = load_detection_run_boxes(
-            view_run_id, show_deleted
-        )
+        st.session_state[RESULTS] = _load_view(view_run_id, show_deleted)
     st.session_state[RESULTS_SHOW_DELETED] = show_deleted
 
 
@@ -349,15 +376,12 @@ def _save_completed_job(job: dict) -> None:
             nms_same_class_ious=nms_same,
             nms_cross_class_iou=nms_cross,
             model_name=settings.DET2D_MODEL_NAME,
-            # 手修正は「いま表示している run」のものだけ引き継ぐ。
-            # 全 run から集めると、古いパラメータ時代の修正が混ざる
-            inherit_from_params_id=st.session_state.get(VIEW_RUN_ID),
         )
     except Exception as exc:  # noqa: BLE001
         st.error(f"検出結果の保存に失敗しました: {exc}")
         return
 
-    # 保存した run を「表示中の run」にし、手修正の反映結果を読み直す
+    # 保存した run を「表示中の run」にし、DB から読み直す
     st.session_state[VIEW_RUN_ID] = params_id
     clear_caches()
     st.session_state[RESULTS] = load_detection_run_boxes(params_id, show_deleted)
@@ -446,11 +470,30 @@ with param_col:
 # ------------------------------------------------------------------
 # Saved runs
 # ------------------------------------------------------------------
+def _enter_manual_mode() -> None:
+    st.session_state[S.DET2D_MANUAL_MODE] = True
+    st.session_state.pop(S.DET2D_MANUAL_EDIT, None)
+    st.session_state.pop(S.DET2D_MANUAL_SELECTED, None)
+
+
 with param_col:
     runs = list_detection_runs(dataset_id, scene_token)
-    if runs:
-        with st.expander(f"保存済みの推論結果（{len(runs)} 件）", expanded=False):
+    if runs or has_manual:
+        n_items = len(runs) + (1 if has_manual else 0)
+        with st.expander(f"保存済みの推論結果（{n_items} 件）", expanded=False):
             current = st.session_state.get(VIEW_RUN_ID)
+
+            def _manual_label() -> str:
+                mark = "★ " if current == MANUAL_VIEW else ""
+                by = manual_summary["by_status"]
+                updated = manual_summary["updated_at"]
+                updated_s = f"  更新 {updated.strftime('%m-%d %H:%M:%S')}" if updated else ""
+                # manual は run と別物なので、色と絵文字で目立たせる
+                return (f"{mark}:orange-background[**✏️ manual編集**]  "
+                        f"{manual_summary['nbr_frames']} frames / "
+                        f"{manual_summary['nbr_boxes']} boxes  "
+                        f"reviewed {by.get('reviewed', 0) + by.get('approved', 0)}"
+                        f"/{manual_summary['nbr_frames']}{updated_s}")
 
             def _run_label(run: dict) -> str:
                 mark = "★ " if run["id"] == current else ""
@@ -461,41 +504,72 @@ with param_col:
                         # tools/ の調査スクリプトに渡す ID
                         f"  run={run['id']}")
 
-            options = [r["id"] for r in runs]
+            options = ([MANUAL_VIEW] if has_manual else []) + [r["id"] for r in runs]
             labels = {r["id"]: _run_label(r) for r in runs}
+            if has_manual:
+                labels[MANUAL_VIEW] = _manual_label()
+            # manual があればそれを既定の選択肢にする
+            default_option = MANUAL_VIEW if has_manual else current
             selected_run = st.radio(
                 "表示する run", options,
-                index=options.index(current) if current in options else 0,
+                index=options.index(default_option) if default_option in options else 0,
                 format_func=lambda rid: labels[rid],
-                key="_w_det2d_run_select",
+                # manual の有無で選択肢が変わる。キーを分けて、manual ができたら
+                # 既定（manual）から選び直させる
+                key=f"_w_det2d_run_select_{int(has_manual)}",
+            )
+            selected_is_manual = selected_run == MANUAL_VIEW
+            target = None if selected_is_manual else next(
+                r for r in runs if r["id"] == selected_run
             )
 
-            show_col, delete_col = st.columns(2)
+            show_col, manual_col, delete_col = st.columns(3)
             with show_col:
                 if st.button("この run を表示", width="content",
                              disabled=selected_run == current):
                     st.session_state[VIEW_RUN_ID] = selected_run
-                    st.session_state[RESULTS] = load_detection_run_boxes(
-                        selected_run, show_deleted
-                    )
+                    st.session_state[RESULTS] = _load_view(selected_run, show_deleted)
                     st.session_state[RESULTS_SHOW_DELETED] = show_deleted
                     st.rerun()
+            with manual_col:
+                # manual 編集には、manual を選んでいるとき、または
+                # manual が無いシーンで run を選んでいるときだけ入れる
+                if selected_is_manual:
+                    if st.button("manual編集", type="primary", width="content"):
+                        _enter_manual_mode()
+                        st.rerun()
+                elif not has_manual:
+                    running = bool(st.session_state.get(JOB_ID))
+                    ok = target["status"] == RUN_STATUS_SUCCEEDED
+                    if st.button(
+                        "manual編集", width="content", disabled=running or not ok,
+                        help=("選択中の run のボックスを manual に引き継いで編集を始める"
+                              if ok else "成功した run からのみ manual を作れます"),
+                    ):
+                        try:
+                            manual_svc.create_from_run(dataset_id, scene_token, selected_run)
+                        except ValueError as exc:
+                            st.error(str(exc))
+                        else:
+                            _enter_manual_mode()
+                            st.rerun()
             with delete_col:
-                target = next(r for r in runs if r["id"] == selected_run)
-                if target["nbr_tracking_runs"]:
-                    # この run を消すと、参照している Instance Tracking の結果と
-                    # そこから作られた 3D ボックスまで CASCADE で消える
-                    st.warning(
-                        f"この run は Instance Tracking {target['nbr_tracking_runs']} 件から"
-                        "参照されています。削除すると連鎖して消えます。"
-                    )
-                if st.button("削除", width="content"):
-                    delete_run(selected_run)
-                    if current == selected_run:
-                        st.session_state.pop(RESULTS, None)
-                        st.session_state.pop(VIEW_RUN_ID, None)
-                    clear_caches()
-                    st.rerun()
+                # manual の削除は manual 編集モードの Delete Scene Boxes で行う
+                if target is not None:
+                    if target["nbr_tracking_runs"]:
+                        # この run を消すと、参照している Instance Tracking の結果と
+                        # そこから作られた 3D ボックスまで CASCADE で消える
+                        st.warning(
+                            f"この run は Instance Tracking {target['nbr_tracking_runs']} 件から"
+                            "参照されています。削除すると連鎖して消えます。"
+                        )
+                    if st.button("削除", width="content"):
+                        delete_run(selected_run)
+                        if current == selected_run:
+                            st.session_state.pop(RESULTS, None)
+                            st.session_state.pop(VIEW_RUN_ID, None)
+                        clear_caches()
+                        st.rerun()
 
 # ------------------------------------------------------------------
 # Sample selection (param_col の一番下)

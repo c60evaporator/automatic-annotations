@@ -99,7 +99,9 @@ UI（Detection2Dページの画面上部の「Inference Parameters」エクス�
 |`settings.DET2D_IOS_MULTI_BIG_VERTICAL_COVERAGE`|float|`settings.DET2D_IOS_DELETE_DIRECTION="multi_big"`で親のボックスを削除するのに必要な、子のボックスの上端から下端までの範囲が親のボックスの高さに占める割合の下限|0.8|実データ数シーンで、まとめ検出と「手前の車の背後に複数の車が並ぶケース」が分かれるよう設定（要調整）。車の上端は地平線付近に揃うため、この割合はおおよそ「親までの距離 ÷ 最も手前の子までの距離」となり、遠方の車ほど誤削除しやすい|
 |`settings.DET2D_MAX_RUNS_PER_SCENE`|int|1シーンあたり保持するrunの上限|10|DB容量と利便性のバランスを取った|
 |`settings.DET2D_MODEL_NAME`|str|runの記録に残すモデル名|"IDEA-Research/grounding-dino-base"|HuggingFaceのモデルIDを指定。推論サーバー側の`settings.GROUNDINGDINO_MODEL`と合わせる必要がある|
-|`settings.DET2D_MANUAL_REPLACE_IOU`|float|再実行時、このIoU以上で重なる手修正ボックスがあれば、推論ボックスを手修正ボックスで置き換える（手修正ボックスは推論サーバーへは送らない）|0.5|手修正を再推論で失わないようにするため|
+|`settings.MANUAL_BOX_SIZE_RATIO`|float|manual編集のAdd BBoxで挿入するボックスの大きさ [px/m]。`settings.DEFAULT_BOX_SIZES`の高さ、および長さと幅の平均にこの値を掛ける|40.0|1600×900画像で中距離の物体程度の大きさになるよう設定|
+|`settings.MANUAL_BOX_FALLBACK_SIZE`|tuple[float, float, float]|`settings.DEFAULT_BOX_SIZES`に無いラベルでAdd BBoxするときの (length, width, height) [m]|(1.0, 1.0, 1.0)|-|
+|`settings.MANUAL_CAM_GRID_ORDER`|list[list[str]]|manual編集モードのShow All Camerasでの3列2段のカメラの並び|上段FRONT_LEFT/FRONT/FRONT_RIGHT、下段BACK_LEFT/BACK/BACK_RIGHT|nuScenesの一般的な並び|
 |`settings.DET2D_STUB_DELAY_SEC`|float \| None|スタブ（`USE_STUB_MODELS=true`）使用時の1推論あたりの待ち時間。本実装では使用しない|0.05|-|
 |`settings.CAM_DISPLAY_ORDER`|list[str]|表示のみ使用。カメラ画像の表示順（2列グリッドの先頭2つが1行目）。ここに無いchannelは末尾にchannel名順で並ぶ|`["CAM_FRONT", "CAM_FRONT_LEFT", "CAM_FRONT_RIGHT", "CAM_BACK_LEFT", "CAM_BACK_RIGHT", "CAM_BACK"]`|確認頻度の高いCAM_FRONTを先頭にする|
 

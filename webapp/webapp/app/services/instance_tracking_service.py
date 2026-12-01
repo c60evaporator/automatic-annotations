@@ -13,13 +13,21 @@ from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.db.session import read_only_session, session_scope
 from app.models.ann_intermediate import (
+    BOX_PROMPT_SOURCE_MANUAL,
+    BOX_PROMPT_SOURCE_RUN,
+    BOX_PROMPT_SOURCE_RUN_PRIORITIZED,
+    BOX_PROMPT_SOURCES,
+    MANUAL_STATUSES_CONFIRMED,
     RUN_STATUS_CANCELLED,
     RUN_STATUS_FAILED,
     RUN_STATUS_SUCCEEDED,
 )
 from app.repositories.detection2d import Detection2DRepository
+from app.repositories.detection2d_manual import Detection2DManualRepository
+from app.repositories.scene import SceneRepository
 from app.repositories.instance_tracking import InstanceTrackingRepository
 from app.repositories.sensor import SensorRepository
+from app.services.sample_service import select_interval_camera_frames
 from app.services.sweep_service import select_tracking_frames
 
 logger = get_logger(__name__)
@@ -31,6 +39,109 @@ _JOB_STATUS_MAP = {
 }
 
 
+# ── プロンプトの合成 ──────────────────────────────────────────────────────────
+
+def _target_frame_tokens(session, scene_token: str, sample_interval: int) -> list[str]:
+    samples = SceneRepository(session).list_samples(scene_token)
+    frames = SensorRepository(session).list_frames_by_scene(scene_token, keyframe_only=True)
+    return [f["token"] for f in select_interval_camera_frames(samples, frames, sample_interval)]
+
+
+def _compose_prompt_boxes(
+    session,
+    dataset_id: str,
+    scene_token: str,
+    *,
+    box_prompt_source: str,
+    detection_run_id: str | None,
+    sample_interval: int | None,
+) -> tuple[dict[str, list[dict[str, Any]]], int]:
+    """プロンプトに使うボックスを出所に応じて合成する.
+
+    - run             : run のボックスのみ（間隔は run のもの）
+    - run_prioritized : run の対象フレームのうち、確定済み（reviewed / approved）の
+                        manual フレームは manual のボックス、それ以外は run のボックス
+    - manual          : 指定間隔の対象フレームすべてで manual のボックス
+                        （manual フレームが欠けていればエラー）
+
+    Returns:
+        ({sample_data_token: [box, ...]}, sample_interval)。box["id"] は
+        detection_2ds か detection_2d_manual_boxes の id。
+    """
+    if box_prompt_source not in BOX_PROMPT_SOURCES:
+        raise ValueError(f"不明な box_prompt_source: {box_prompt_source}")
+    manual_repo = Detection2DManualRepository(session)
+
+    if box_prompt_source == BOX_PROMPT_SOURCE_MANUAL:
+        if not sample_interval or sample_interval < 1:
+            raise ValueError("manual をプロンプトにするには sample_interval が必要です")
+        tokens = _target_frame_tokens(session, scene_token, sample_interval)
+        manual = manual_repo.list_boxes(dataset_id, scene_token, sample_data_tokens=tokens)
+        missing = [t for t in tokens if t not in manual]
+        if missing:
+            raise ValueError(
+                f"manual フレームが無い対象フレームがあります: {len(missing)} 件"
+            )
+        return manual, int(sample_interval)
+
+    det_repo = Detection2DRepository(session)
+    det_run = det_repo.get_run(detection_run_id) if detection_run_id else None
+    if det_run is None:
+        raise ValueError(f"Detection2D run が見つかりません: {detection_run_id}")
+    interval = int(det_run["sample_interval"])
+    boxes_by_frame = det_repo.list_boxes_by_run(detection_run_id)
+
+    if box_prompt_source == BOX_PROMPT_SOURCE_RUN_PRIORITIZED:
+        # run の対象フレームに限る。対象外のフレームにプロンプトを足しても
+        # 推論サーバーはその間隔でしか区間を作らないため
+        tokens = _target_frame_tokens(session, scene_token, interval)
+        manual = manual_repo.list_boxes(
+            dataset_id, scene_token,
+            statuses=MANUAL_STATUSES_CONFIRMED, sample_data_tokens=tokens,
+        )
+        boxes_by_frame = {**boxes_by_frame, **manual}
+    return boxes_by_frame, interval
+
+
+def check_manual_coverage(
+    dataset_id: str, scene_token: str, sample_interval: int
+) -> tuple[int, int]:
+    """manual のみでトラッキングする場合の対象フレーム数と、manual が欠けている数."""
+    with read_only_session() as session:
+        tokens = _target_frame_tokens(session, scene_token, sample_interval)
+        frames = {
+            f["sample_data_token"]
+            for f in Detection2DManualRepository(session).list_frames(dataset_id, scene_token)
+        }
+    return len(tokens), sum(1 for t in tokens if t not in frames)
+
+
+def load_prompt_boxes(
+    dataset_id: str,
+    scene_token: str,
+    *,
+    box_prompt_source: str,
+    detection_run_id: str | None,
+    sample_interval: int | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """プロンプトに使った（使う）ボックスを返す（表示用）.
+
+    出所のデータが欠けていても表示は続けたいので、合成できなければ空を返す。
+    """
+    with read_only_session() as session:
+        try:
+            boxes, _ = _compose_prompt_boxes(
+                session, dataset_id, scene_token,
+                box_prompt_source=box_prompt_source,
+                detection_run_id=detection_run_id,
+                sample_interval=sample_interval,
+            )
+        except ValueError as exc:
+            logger.info("prompt boxes unavailable: %s", exc)
+            return {}
+    return boxes
+
+
 # ── リクエストの組み立て ──────────────────────────────────────────────────────
 
 def build_tracking_payload(
@@ -38,7 +149,9 @@ def build_tracking_payload(
     scene_token: str,
     dataroot: str,
     *,
-    detection_run_id: str,
+    detection_run_id: str | None,
+    box_prompt_source: str = BOX_PROMPT_SOURCE_RUN,
+    sample_interval: int | None = None,
     num_sweeps: int,
     iou_threshold: float,
     iou_method: str,
@@ -51,18 +164,22 @@ def build_tracking_payload(
 ) -> dict[str, Any]:
     """推論サーバーへ送るリクエストを組み立てる.
 
-    プロンプトは選択した Detection2D run のボックスをそのまま使う。
-    その run は自身の sample_interval で実行されているので、
-    ボックスが存在するキーフレーム＝プロンプトを与える sample になる。
+    プロンプトは box_prompt_source に応じて run / manual のボックスを合成したもの
+    （_compose_prompt_boxes）。sample_interval は run のもの、
+    manual のみの場合は引数で指定した値になる。
+
+    manual のボックスの id も detection_2d_id 欄に入れて送る。
+    推論サーバーはこの値をそのまま返すだけなので、保存時に振り分ける。
     """
     settings = get_settings()
 
     with read_only_session() as session:
-        det_repo = Detection2DRepository(session)
-        det_run = det_repo.get_run(detection_run_id)
-        if det_run is None:
-            raise ValueError(f"Detection2D run が見つかりません: {detection_run_id}")
-        boxes_by_frame = det_repo.list_boxes_by_run(detection_run_id)
+        boxes_by_frame, prompt_interval = _compose_prompt_boxes(
+            session, dataset_id, scene_token,
+            box_prompt_source=box_prompt_source,
+            detection_run_id=detection_run_id,
+            sample_interval=sample_interval,
+        )
 
         # sweep を含む全フレームを取り、そこから使うものを選ぶ
         all_frames = SensorRepository(session).list_frames_by_scene(
@@ -101,7 +218,7 @@ def build_tracking_payload(
             for f in frames
         ],
         "prompts": prompts,
-        "sample_interval": det_run["sample_interval"],
+        "sample_interval": prompt_interval,
         "num_sweeps": num_sweeps,
         "iou_threshold": iou_threshold,
         "iou_method": iou_method,
@@ -118,14 +235,39 @@ def build_tracking_payload(
 
 # ── 保存 ──────────────────────────────────────────────────────────────────────
 
+def _split_manual_prompt_ids(
+    session, instances_by_frame: dict[str, list[dict[str, Any]]]
+) -> dict[str, list[dict[str, Any]]]:
+    """detection_2d_id 欄に入って返ってきた manual ボックスの id を manual_box_id へ移す.
+
+    id は UUID なので、manual テーブルに存在するかで出所を判定できる。
+    """
+    ids = {
+        inst.get("detection_2d_id")
+        for insts in instances_by_frame.values() for inst in insts
+    }
+    manual_ids = Detection2DManualRepository(session).existing_box_ids(ids - {None})
+    if not manual_ids:
+        return instances_by_frame
+    out: dict[str, list[dict[str, Any]]] = {}
+    for token, insts in instances_by_frame.items():
+        out[token] = []
+        for inst in insts:
+            if inst.get("detection_2d_id") in manual_ids:
+                inst = {**inst, "manual_box_id": inst["detection_2d_id"], "detection_2d_id": None}
+            out[token].append(inst)
+    return out
+
+
 def save_tracking_run(
     dataset_id: str,
     scene_token: str,
     *,
     job: dict[str, Any],
     instances_by_frame: dict[str, list[dict[str, Any]]],
-    detection_run_id: str,
+    detection_run_id: str | None,
     sample_interval: int,
+    box_prompt_source: str = BOX_PROMPT_SOURCE_RUN,
     num_sweeps: int,
     iou_threshold: float,
     iou_method: str,
@@ -148,9 +290,14 @@ def save_tracking_run(
 
     with session_scope() as session:
         repo = InstanceTrackingRepository(session)
+        if box_prompt_source != BOX_PROMPT_SOURCE_RUN:
+            instances_by_frame = _split_manual_prompt_ids(session, instances_by_frame)
         params_id = repo.create_run(
             dataset_id, scene_token,
-            detection_2d_params_id=detection_run_id,
+            detection_2d_params_id=(
+                None if box_prompt_source == BOX_PROMPT_SOURCE_MANUAL else detection_run_id
+            ),
+            box_prompt_source=box_prompt_source,
             model_name=model_name or settings.TRACKING_MODEL_NAME,
             sample_interval=sample_interval,
             num_sweeps=num_sweeps,

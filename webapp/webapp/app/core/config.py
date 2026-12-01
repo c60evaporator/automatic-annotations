@@ -257,10 +257,17 @@ class Settings(BaseSettings):
     DEFAULT_WHOLE_IMAGE_RESIZE_RATIO: float = 0.5
     WHOLE_IMAGE_RESIZE_RATIO_MAX: float = 1.0
 
-    # ------ Human-in-the-Loop ------
-    # 再実行時、この IoU 以上で重なる手修正ボックスがあれば、
-    # 推論ボックスを手修正ボックスで置き換える（推論サーバーへは送らない）
-    DET2D_MANUAL_REPLACE_IOU: float = 0.5
+    # ------ Human-in-the-Loop（manual 編集）------
+    # Add BBox で挿入するボックスの大きさ [px/m]。
+    # DEFAULT_BOX_SIZES の高さ、および長さと幅の平均にこの値を掛ける
+    MANUAL_BOX_SIZE_RATIO: float = 40.0
+    # DEFAULT_BOX_SIZES に無いラベルで使う (length, width, height) [m]
+    MANUAL_BOX_FALLBACK_SIZE: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    # Show All Cameras の 3 列 2 段の並び（上段 FRONT、下段 BACK）
+    MANUAL_CAM_GRID_ORDER: list[list[str]] = [
+        ["CAM_FRONT_LEFT", "CAM_FRONT", "CAM_FRONT_RIGHT"],
+        ["CAM_BACK_LEFT", "CAM_BACK", "CAM_BACK_RIGHT"],
+    ]
 
     # --- 記録・管理関係 ---
     # 1シーンあたり保持する run の上限。超えたら古いものから削除する。

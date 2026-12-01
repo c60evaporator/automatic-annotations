@@ -40,7 +40,13 @@ DET2D_JOB_ID = "sel_det2d_job_id"
 DET2D_RESULTS = "sel_det2d_results"        # {sample_data_token: [box, ...]}
 DET2D_PARTIAL_SINCE = "sel_det2d_since"    # 受け取り済みの部分結果の件数
 DET2D_SAVED_JOB_ID = "sel_det2d_saved_job" # 保存済みジョブ（二重保存の防止）
-DET2D_VIEW_RUN_ID = "sel_det2d_view_run"   # 表示に使っている run
+DET2D_VIEW_RUN_ID = "sel_det2d_view_run"   # 表示に使っている run（manual なら DET2D_VIEW_MANUAL）
+# DET2D_VIEW_RUN_ID に入れる「manual を表示中」の印（run の id は UUID なので重ならない）
+DET2D_VIEW_MANUAL = "__manual__"
+# manual 編集モードの状態
+DET2D_MANUAL_MODE = "sel_det2d_manual_mode"          # manual 編集モード中か
+DET2D_MANUAL_EDIT = "sel_det2d_manual_edit"          # 編集中のボックス {box_id, box, nonce}
+DET2D_MANUAL_SELECTED = "sel_det2d_manual_selected"  # 選択中の manual ボックスの id
 
 # Instance Tracking ページの状態（Detection2D と同じ構成）
 TRACKING_JOB_ID = "sel_tracking_job_id"
@@ -74,6 +80,7 @@ _CASCADE: dict[str, tuple[str, ...]] = {
     DATASET_ID: (SCENE_TOKEN, SAMPLE_IDX, DET2D_JOB_ID,
                  DET2D_RESULTS, DET2D_PARTIAL_SINCE,
                  DET2D_SAVED_JOB_ID, DET2D_VIEW_RUN_ID,
+                 DET2D_MANUAL_MODE, DET2D_MANUAL_EDIT, DET2D_MANUAL_SELECTED,
                  TRACKING_JOB_ID, TRACKING_RESULTS, TRACKING_PARTIAL_SINCE,
                  TRACKING_SAVED_JOB_ID, TRACKING_VIEW_RUN_ID,
                  BOXFIT_JOB_ID, BOXFIT_PENDING_RUN_ID, BOXFIT_RESULTS,
@@ -82,6 +89,7 @@ _CASCADE: dict[str, tuple[str, ...]] = {
     SCENE_TOKEN: (SAMPLE_IDX, DET2D_JOB_ID,
                   DET2D_RESULTS, DET2D_PARTIAL_SINCE,
                   DET2D_SAVED_JOB_ID, DET2D_VIEW_RUN_ID,
+                  DET2D_MANUAL_MODE, DET2D_MANUAL_EDIT, DET2D_MANUAL_SELECTED,
                   TRACKING_JOB_ID, TRACKING_RESULTS, TRACKING_PARTIAL_SINCE,
                   TRACKING_SAVED_JOB_ID, TRACKING_VIEW_RUN_ID,
                   BOXFIT_JOB_ID, BOXFIT_PENDING_RUN_ID, BOXFIT_RESULTS,
@@ -121,6 +129,7 @@ def clear_all() -> None:
     for key in (DATASET_ID, SCENE_TOKEN, SAMPLE_IDX, DET2D_JOB_ID,
                 DET2D_RESULTS, DET2D_PARTIAL_SINCE,
                 DET2D_SAVED_JOB_ID, DET2D_VIEW_RUN_ID,
+                DET2D_MANUAL_MODE, DET2D_MANUAL_EDIT, DET2D_MANUAL_SELECTED,
                 TRACKING_JOB_ID, TRACKING_RESULTS, TRACKING_PARTIAL_SINCE,
                 TRACKING_SAVED_JOB_ID, TRACKING_VIEW_RUN_ID,
                 BOXFIT_JOB_ID, BOXFIT_PENDING_RUN_ID, BOXFIT_RESULTS,

@@ -61,16 +61,12 @@
     - 「Cancel」ボタン: ジョブ実行中のみ表示。`DELETE /detection2d/jobs/{job_id}`でジョブをキャンセルする
     - 進捗表示: `st.fragment(run_every=1.0)`で1秒ごとに`GET /detection2d/jobs/{job_id}?since=...`をポーリングし、進捗バー・status・経過時間・完了フレーム数を表示する（フラグメントの中だけを再実行し、画像グリッドを巻き込んで再描画しない）。完了したフレームから部分結果（partial）を差分で受け取り、画像グリッドに逐次反映する
 - ポーリングで推論終了（succeeded / failed / cancelled）を検知したら（終了を2回検知して2回保存するのを防ぐため保存済みjob_idをsession_stateに持っておく）、以下の要件を満たすよう結果をDBの`detection_2d_params`、`detection_2ds`テーブルに保存する
-    - 推論が終了したら、即時に自動保存（人間がボタンを押したら保存すると、せっかく時間をかけて推論した結果が消えうるため）。失敗・キャンセルしたrunも`status`付きで残す。ただし過去に手作業で修正したバウンディングボックスがあれば優先して使用するため、保存前に以下処理をsample_data_tokenごと（Sample＆カメラごと）に実行
-        - 手修正は「いま表示しているrun」のものだけ引き継ぐ（全runから集めると、古いパラメータ時代の修正が混ざるため）
-        - 表示中のrunの`detection_2ds`テーブル内の`manually_modified=True`のレコード（マニュアル編集済ボックス）と、推論した全ボックスに対してIoUを計算して貪欲マッチング（1つの手修正ボックスが複数の推論ボックスとマッチして同じ手修正ボックスが複製されるのを防ぐため）を実施
-        - マッチングしたIoUが閾値（`settings.DET2D_MANUAL_REPLACE_IOU`）以上のボックスがあれば、マッチングした推論ボックスをマッチングしたマニュアル編集済ボックスに置き換える
-        - マッチしなかったマニュアル編集済ボックスは、そのまま推論結果に追加する
-        - 手修正にはボックスの削除処理も存在するが、今回の置き換えロジックのスコープ外（推論ボックスを削除する処理は実施しない）
+    - 推論が終了したら、即時に自動保存（人間がボタンを押したら保存すると、せっかく時間をかけて推論した結果が消えうるため）。失敗・キャンセルしたrunも`status`付きで残す
+    - 手修正は後述のmanual編集レコード（`detection_2d_manual_frames`・`detection_2d_manual_boxes`テーブル）で推論runとは独立に管理するため、推論runの保存時に手修正を引き継ぐ処理は行わない（IoUによる紐付けは意図しない対応付けが起きるため廃止）
     - ラベル体系（`settings.NUSC_CATEGORY_TO_LABEL`等）は実行時点のスナップショットとしてrunに保存する（後からconfigを変えても過去のrunの解釈が変わらないようにするため）
     - 保存は上書きではなくレコード追加として行う。保存後、同じ(dataset_id, scene_token)のrunが`settings.DET2D_MAX_RUNS_PER_SCENE`件を超えていれば、新しい順に上限件数を残し、それより古いrunのうち`instance_tracking_2d_params`から参照されておらず実行中でもないものを削除する（CASCADEで紐づく`detection_2ds`テーブルのレコードも削除される）
     - 保存は1トランザクションで一括追加（キャンセル時の後始末が楽になる）
-    - 保存したrunを表示中のrunにし、手修正の反映結果をDBから読み直して表示する
+    - 保存したrunを表示中のrunにし、DBから読み直して表示する
 - `detection_2d_params`テーブルに当該Sceneのレコードがあれば、param_col中央下部の「保存済みの推論結果（N 件）」エクスパンダーに、ラジオボタン付きでレコード一覧をリスト表示する。
     - 各行には表示中のrunを示す「★」、開始時刻、`status`、ボックス数、Sample Interval、参照している`instance_tracking_2d_params`の件数（参照されている場合のみ）、run ID（`tools/`の調査スクリプトに渡すため）を表示する。リストの下には「この run を表示」と「削除」ボタンを設置し、押すと以下のように動作する
         - 「この run を表示」ボタン: 押すと後述のview_colで表示される「推論バウンディングボックス」をラジオボタン選択したレコードのものに切り替える（選択中のrunが表示中なら押せない）
@@ -79,6 +75,8 @@
     - 「保存済みの推論結果」の選択に応じ、以下のように後述のmanual編集モードに入れるようにする
         - manualのレコードを選択しているとき: 「このrunを表示」ボタンの横に「manual編集」ボタンを設置し、これを押すと既存のmanualバウンディングボックスを表示した状態でmanual編集モードに入る
         - manualレコードが存在せず、自動のrunレコードを選択しているとき: 「manual編集」ボタンを設置し、これを押すと選択中のrunのバウンディングボックスを表示した状態でmanual編集モードに入る。この時点でrunから引き継いだ全バウンディングボックスを`detection_2d_manual_boxes`テーブルにCreateし、`detection_2d_manual_frames`テーブルにもrunに含まれる全フレーム分のレコードをCreateする（この時点では`detection_2d_manual_frames`テーブルのstatus="auto-annotated"とする）
+            - runに含まれるフレームは、ボックスの有無ではなく、runの`sample_interval`から（推論時と同じ`sample_service`で）選ばれるサンプルと全カメラの組で決める（検出0件の画像も「ボックス0個のmanualフレーム」として作るため）
+            - 引き継ぐのは`is_deleted=False`のボックスのみ。フレームの`source_params_id`に引き継ぎ元のrunを記録する
         - manualレコードが存在し、自動のrunレコードを選択しているとき: manual編集に入るボタンを設置しない（manualレコード選択状態からしかmanual編集モードに入らせないことを意図）
 - param_col最下部に、表示するsampleを選択するためのSelect Sampleスライダを設置。このスライダはSample Intervalパラメータの間隔に基づく選択したサンプルのリスト（推論もこのサンプルのみ実施される）をselect_sliderで表示する（初期値はリストの中央）
 - map_colに各sampleの位置をwaypointとして地図上にPlotlyで表示し、上記Select Sampleスライダで選択中のsampleの位置を強調表示する（選択中sample強調表示以外は1_Scene_Selection.py画面で使用したコンポーネントと同じものを使用する）
@@ -97,12 +95,12 @@
         - Score: スコアを表示（小数点以下2桁まで表示）
     - チェックボックス付きlabel凡例: チェックしているlabelのバウンディングボックスのみを表示。この凡例は選択中のsampleのバウンディングボックスに存在するlabelのみ（Compare with GTのときはGT側のlabelも含めて）件数付きで表示。一括チェックする「全て」ボタンと、一括チェック解除する「解除」ボタンも設置
 - view_colに表示する推論バウンディングボックスは、以下のように決める
-    - （現在のセッションでの）推論実施前: 以下の優先順で決めたrun
+    - （現在のセッションでの）推論実施前: 当該シーンにmanual編集レコードがあればmanual。無ければ以下の優先順で決めたrun
         1. 最新の成功した`instance_tracking_2d_params`が参照している`detection_2d_params`のrun（後段が実際に使っている入力を見せるため）
         2. `detection_2d_params`テーブルの`status='succeeded'`のレコードのうち`started_at`が最新のもの
         3. どちらも無ければバウンディングボックスを表示しない
     - 推論実行中: 推論サーバーから受け取った部分結果を逐次表示（未処理のカメラは処理待ちとして表示）
-    - 推論実施後: 保存した推論結果のrun（手修正の反映後）
+    - 推論実施後: 保存した推論結果のrun
     - 表示対象の変更方法: 手動操作を行わなければ上記のように表示対象が決まるが、前述のparam_col中央下部のエクスパンダーで「この run を表示」ボタンを押すと、ラジオボタンで選択した`detection_2d_params`テーブルのレコードのものに切り替わる
 
 #### manual編集モード
@@ -111,23 +109,27 @@ manual編集モードは、以下のようなUIとする
 
 - manual編集モードに入った時点で、既存のDetection2Dページのウィジェット（param_col、map_col、view_col、opt_colなど）は全て表示しないようにする
 - 画面最上部に以下のFill From Runエクスパンダー、Delete Scene Boxesボタン、Exit Manual Editボタンを表示。これらはバウンディングボックス編集モード中は無効化
-    - Fill From Runエクスパンダー: 「保存zみの推論結果」エクスパンダーのように、既存のrunを選択可能なラジオボタンとFillボタンを設置。Fillボタンをクリックすると、選択中のrunに存在するフレームのうち`detection_2d_manual_frames`テーブルにmanualレコードが存在しないフレームを、runからバウンディングボックスを引き継いで追加
-    - Delete Scene Boxesボタン: クリックすると「シーン内の全てのmanualボックスを削除します。この操作は取り消しできません」と表示し、OKかCancelを選択できるダイアログを表示。OKを押したときはシーン内の`detection_2d_manual_frames`と`detection_2d_manual_boxes`テーブルのレコードを全削除
+    - Fill From Runエクスパンダー: 「保存済みの推論結果」エクスパンダーのように、既存のrun（`status='succeeded'`のもの）を選択可能なラジオボタンと「auto-annotatedのフレームも置き換える」チェックボックス、Fillボタンを設置。Fillボタンをクリックすると、選択中のrunに存在するフレームのうち`detection_2d_manual_frames`テーブルにmanualレコードが存在しないフレームを、runからバウンディングボックスを引き継いで追加する
+        - runに含まれるフレームの決め方・引き継ぐボックス・`source_params_id`の記録は、自動のrunからmanual編集モードに入るときと同じ。追加したフレームのstatusは"auto-annotated"とする
+        - 「auto-annotatedのフレームも置き換える」をチェックしている場合は、status="auto-annotated"の既存manualフレームも選択中のrunのボックスで置き換える（"reviewed"・"approved"のフレームは置き換えない）
+        - ボタンの上に追加（・置き換え）されるフレーム数とボックス数を表示し、0件ならFillボタンを無効化する
+    - Delete Scene Boxesボタン: クリックすると「シーン内の全てのmanualボックスを削除します。この操作は取り消しできません」と表示し、OKかCancelを選択できるダイアログを表示。OKを押したときはシーン内の`detection_2d_manual_frames`と`detection_2d_manual_boxes`テーブルのレコードを全削除し、manual編集モードを抜ける。manualボックスを入力に使ったInstance Trackingのrunがある場合は、「Instance Trackingの入力に使われています（削除後はその結果を再現できなくなります）」という警告もダイアログに表示する
     - Exit Manual Editボタン: クリックすると通常のDetection2D画面に戻る
 - その一段下に、Select Sampleスライダ、Show All Camerasチェックボックスを表示。これらはバウンディングボックス編集モード中は無効化
     - Select Sampleスライダ: ここで指定したサンプルの画像とバウンディングボックスを表示・編集対象とする。`detection_2d_manual_frames`テーブルにレコードが存在するフレームが1つでもあるSampleを、スライダーでの選択可能な対象とする
-    - Show All Camerasチェックボタン: チェックの有無に応じて後述のように表示を変える
+    - Show All Camerasチェックボックス: チェックの有無に応じて後述のように表示を変える
 - ここより下は、画面の左7/8のview_col（画像とラベルに応じて色分けしたバウンディングボックスを表示する部分。カラーパレットは非編集モードのBox textラジオボタンでLabelを選択した時に合わせる）と右1/8のopt_col（各種操作・凡例ウィジェットを表示する部分）に分けて以下のように表示
     - Show All Camerasチェック時: 
-        - view_col: 全てのカメラ画像と現在のmanualバウンディングボックスを重ねて表示（3列2段で画像を表示し、上段はFRONTの3カメラ、下段はBACKの3カメラとする）する。こボックスはクリックしても選択されない
+        - view_col: 全てのカメラ画像と現在のmanualバウンディングボックスを重ねて表示（3列2段で画像を表示し、上段はFRONTの3カメラ、下段はBACKの3カメラとする）する。このボックスはクリックしても選択されない
         - opt_col: ラベル色の凡例のみ表示する
     - Show All Cameras非チェック時: 
-        - view_col: 最上部にCameraラジオボタンを横並びで設置し、その下にCameraラジオボタンで選択したカメラの画像とバウンディングボックスを表示する。Cameraラジオボタンの各選択肢、および表示中の画像のstatusが"auto-annotated"か"reviewed"かを見分けられるようにしておく。バウンディングボックスをクリックすると後述のopt_colのEdit BBoxボタンとDelete BBoxボタンが有効化される
+        - view_col: 最上部にCameraラジオボタンを横並びで設置し、その下の行に表示中画像のstatusを表示し、その下にCameraラジオボタンで選択したカメラの画像とバウンディングボックスを表示する。Cameraラジオボタンの各選択肢、および表示中の画像のstatusが"auto-annotated"か"reviewed"かを見分けられるようにしておく。バウンディングボックスをクリックすると後述のopt_colのEdit BBoxボタンとDelete BBoxボタンが有効化される
         - opt_col: Show All Cameras非チェック時バウンディングボックス編集モードのときと、そうではないときに応じて、上から順番に以下ウィジェットを設置
             - バウンディングボックス編集モードでないとき
-                - Mark Reviewedボタン: クリックすると、`detection_2d_manual_frames`テーブルの選択中のSample・カメラのレコードのstatusを"reviewed"にする
+                - Mark All Samples Reviewedボタン: クリックするとOK/Cancelの確認ダイアログを表示し、OKを押すと選択中カメラの全Sampleの`detection_2d_manual_frames`レコードのうち、statusが"auto-annotated"のものを"reviewed"にする（"approved"のレコードやmanualフレームが無い画像は変更しない）。対象が0件のとき、およびバウンディングボックス編集モード中は無効化する
+                - Mark Reviewedボタン: クリックすると、`detection_2d_manual_frames`テーブルの選択中のSample・カメラのレコードのstatusを"reviewed"にする。statusが"reviewed"のときは「Unmark Reviewed」ボタンに切り替わり、クリックするとstatusを"auto-annotated"に戻す。"reviewed"のフレームでボックスを編集・追加・削除してもstatusは"reviewed"のまま変えない
                 - Edit BBoxボタン: バウンディングボックス選択時のみ有効化される。クリックすると選択中のバウンディングボックス編集モードに入る。
-                - Delete BBoxボタン: バウンディングボックス選択時のみ有効化される。クリックするとDelete/Cancelの警告ダイアログを表紙し、Deleteを押すと選択中のバウンディングボックスをDBからDeleteする
+                - Delete BBoxボタン: バウンディングボックス選択時のみ有効化される。クリックするとDelete/Cancelの警告ダイアログを表示し、Deleteを押すと選択中のバウンディングボックスをDBからDeleteする
                 - Add BBoxボタン: クリックすると画像中央部にLabelラジオボタンのラベルのバウンディングボックスを挿入し、その編集モードに入る。挿入されるボックスのデフォルトサイズは、config.pyに新たに追加する`settings.MANUAL_BOX_SIZE_RATIO`を用いて以下のように決める
                     - 高さ: ラベルと`settings.DEFAULT_BOX_SIZES`から決まる物体高さ×`settings.MANUAL_BOX_SIZE_RATIO`
                     - 幅: ラベルと`settings.DEFAULT_BOX_SIZES`から決まる物体幅と長さの平均×`settings.MANUAL_BOX_SIZE_RATIO`
@@ -144,9 +146,9 @@ manual編集モードは、以下のようなUIとする
 - 画面上部はparam_col（2）, map_col（1）で左右に分割
 - param_col上部の「Inference Parameters」エクスパンダーに推論パラメータを選択するUIを設置
     - Box Prompt（タブの外）: プロンプトとして渡すDetection2Dのボックスを指定するラジオボタン。`detection_2d_params`テーブルの`status='succeeded'`のレコードを、開始時刻・ボックス数・Sample Intervalと共にラジオボタン付きでリスト表示し、当該シーンにmanualのレコードが存在する場合は"manual"もリストに追加。manualが存在する場合はこれをデフォルト選択とし、存在しない場合は`started_at`が最新のrunをデフォルト選択とする。
-    - Prioritize Manual（タブの外）: Detection2Dの推論runのボックスとmanual編集ボックスどちらを指定するチェクボックス。これとBox Promptラジオボタンの選択に応じて、UIとInstance Tracking実行時に渡すDetection2Dのボックスを以下のように変化させる
-        - ラジオボタンでmanualを選択している場合: manualの結果のみを使用。intervalが未指定なので、Intervalという名前のnumber_imputを表示して指定できるようにする（デフォルト値は`settings.DET2D_DEFAULT_SAMPLE_INTERVAL`を使用）。対象となる全てのフレームのレコードが`detection_2d_manual_frames`に存在する場合のみ、後述の「Run Inference」ボタンを有効化する
-        - ラジオボタンでrunを選択し、Prioritize manuaをチェックしている場合: ``status="reviewed"または"approved"のレコードが存在するフレームはmanualのバウンディングボックスを使用し、存在しないフレームはrunで推論したバウンディングボックスを使用
+    - Prioritize Manual（タブの外）: Detection2Dの推論runのボックスとmanual編集ボックスどちらを優先するかを指定するチェックボックス（デフォルトはチェック状態）。これとBox Promptラジオボタンの選択に応じて、UIとInstance Tracking実行時に渡すDetection2Dのボックスを以下のように変化させる
+        - ラジオボタンでmanualを選択している場合: manualの結果のみを使用。intervalが未指定なので、Intervalという名前のnumber_inputを表示して指定できるようにする（デフォルト値は`settings.DET2D_DEFAULT_SAMPLE_INTERVAL`を使用）。対象となる全てのフレームのレコードが`detection_2d_manual_frames`に存在する場合のみ、後述の「Run Inference」ボタンを有効化する
+        - ラジオボタンでrunを選択し、Prioritize Manualをチェックしている場合: `detection_2d_manual_frames`テーブルにstatusが"reviewed"または"approved"のレコードが存在するフレームはmanualのバウンディングボックスを使用し、存在しないフレームはrunで推論したバウンディングボックスを使用
         - ラジオボタンでrunを選択し、「Prioritize manual」をチェックしていない場合: 全てのフレームでrunで推論したバウンディングボックスを使用
     - Instance Trackingタブ
         - Sweeps per Sample: トラッキングに使用する画像のSampleあたりsweep数（1ならキーフレームのみを使用。非キーフレームは伝播にのみ使う。デフォルト値`settings.DEFAULT_TRACKING_NUM_SWEEPS`）。`settings.CAM_FRAMES_PER_SAMPLE`を上限としたnumber_input
