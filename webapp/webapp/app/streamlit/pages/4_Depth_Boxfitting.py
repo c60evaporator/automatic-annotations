@@ -3105,8 +3105,19 @@ with smoother_tab_view:
                 f"位置修正 {sum(o['position_corrected'] for o in observations)} / "
                 f"角度修正 {sum(o['yaw_corrected'] for o in observations)} フレーム"
             )
+            # 自車軌跡: シーン内の各 sample の基準 ego_pose の位置を、表示する sample の座標へ
+            ego_samples = [s_ for s_ in samples if s_["token"] in pose_of]
+            ego_track = None
+            if ego_samples and display_pose is not None:
+                ego_track = {
+                    "xy": _ts_to_display(
+                        np.array([pose_of[s_["token"]]["translation"][:2]
+                                  for s_ in ego_samples], dtype=float), display_pose),
+                    "hover": [f"自車 sample {sample_number[s_['token']]}"
+                              for s_ in ego_samples],
+                }
             render_bev(build_track_smoother_figure(observations, static_groups,
-                                                   static_displacements))
+                                                   static_displacements, ego_track))
 
 # ------------------------------------------------------------------
 # Box on Cam タブ（3D ボックスをカメラ画像へ投影）

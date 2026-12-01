@@ -22,6 +22,9 @@ SELECTED_OPACITY = 1.0
 OTHER_OPACITY = 0.3
 LINE_OPACITY = 0.45
 LEGEND_COLOR = "#888888"
+EGO_TRACK_COLOR = "black"
+RANGE_MARGIN_RATIO = 0.05
+RANGE_MARGIN_MIN = 2.0
 
 
 def box_polygon(center_xy, length: float, width: float, yaw: float) -> np.ndarray:
@@ -43,6 +46,27 @@ def _joined(polylines: list[np.ndarray]) -> tuple[list, list]:
         xs.extend(line[:, 0].tolist() + [None])
         ys.extend(line[:, 1].tolist() + [None])
     return xs, ys
+
+
+def _data_range(traces) -> tuple[list[float] | None, list[float] | None]:
+    """trace と原点（自車）が収まる表示範囲（± 余白）. 何も無ければ (None, None)."""
+    xs, ys = [0.0], [0.0]
+    for trace in traces:
+        if trace.x is None or trace.y is None:
+            continue
+        for x, y in zip(trace.x, trace.y):
+            if x is not None and y is not None:
+                xs.append(float(x))
+                ys.append(float(y))
+    if len(xs) <= 1:
+        return None, None
+
+    def padded(values: list[float]) -> list[float]:
+        lo, hi = min(values), max(values)
+        margin = max((hi - lo) * RANGE_MARGIN_RATIO, RANGE_MARGIN_MIN)
+        return [lo - margin, hi + margin]
+
+    return padded(xs), padded(ys)
 
 
 def _circle(center, radius: float, n: int = 48) -> np.ndarray:
@@ -89,6 +113,7 @@ def build_track_smoother_figure(
     observations: list[dict[str, Any]],
     static_groups: list[dict[str, Any]],
     static_displacements: list[dict[str, Any]] | None = None,
+    ego_track: dict[str, Any] | None = None,
     *,
     height: int = 720,
 ) -> go.Figure:
@@ -107,8 +132,24 @@ def build_track_smoother_figure(
             ``{"color", "first_xy", "last_xy", "max_displacement"}``（外れ値を除いた観測の
             最初と最後の 3 分の 1 の中央値と Static Max Displacement）。中央値を薄い
             白抜きの四角で、移動量の上限を中間点から ± max_displacement / 2 の目盛りで描く
+        ego_track: 自車軌跡 ``{"xy": (N, 2), "hover": [str] * N}``（シーン内の各 sample の
+            基準 ego_pose の位置を sample 順に並べたもの）。黒い線でつなぐ。表示範囲は
+            トラックに合わせたまま、自車軌跡では広げない
     """
     fig = go.Figure()
+
+    # 自車軌跡（トラックより下に描くため最初に足す）
+    has_ego_track = ego_track is not None and len(ego_track["xy"]) > 0
+    if has_ego_track:
+        ego_xy = np.asarray(ego_track["xy"], dtype=float).reshape(-1, 2)
+        fig.add_trace(go.Scatter(
+            x=ego_xy[:, 0], y=ego_xy[:, 1], mode="lines+markers", name="自車軌跡",
+            showlegend=False, text=ego_track.get("hover"),
+            hovertemplate="%{text}<extra></extra>",
+            line=dict(color=EGO_TRACK_COLOR, width=2),
+            marker=dict(color=EGO_TRACK_COLOR, size=3),
+        ))
+
     by_track: dict[str, list[dict[str, Any]]] = {}
     for o in observations:
         by_track.setdefault(o["global_id"], []).append(o)
@@ -229,6 +270,13 @@ def build_track_smoother_figure(
                         line=dict(width=2)),
         ))
 
+    # 表示範囲はトラックに合わせる（自車軌跡では広げないので、範囲を固定する）
+    if has_ego_track:
+        x_range, y_range = _data_range(fig.data[1:])
+        if x_range is not None:
+            fig.update_xaxes(range=x_range)
+            fig.update_yaxes(range=y_range)
+
     # 自車（原点）
     fig.add_trace(go.Scatter(
         x=[0.0], y=[0.0], mode="markers", name="ego", showlegend=False, hoverinfo="name",
@@ -254,6 +302,8 @@ def build_track_smoother_figure(
         ("平滑化軌跡", dict(mode="lines", line=dict(color=LEGEND_COLOR))),
         ("結合区間", dict(mode="lines", line=dict(color=LEGEND_COLOR, dash="dash"))),
     ]
+    if has_ego_track:
+        legend.append(("自車軌跡", dict(mode="lines", line=dict(color=EGO_TRACK_COLOR))))
     for name, style in legend:
         fig.add_trace(go.Scatter(x=[None], y=[None], name=name, showlegend=True, **style))
 
