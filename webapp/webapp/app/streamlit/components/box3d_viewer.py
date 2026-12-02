@@ -94,31 +94,34 @@ def project_box_to_image(
     }
 
 
-def box_center_in_fov(
+def box_corner_in_fov(
     box: dict[str, Any],
     calibrated_sensor: dict[str, Any],
     image_width: int,
     image_height: int,
 ) -> bool:
-    """ボックス中心がカメラの画角内にあるか.
+    """ボックスの 8 頂点のどれかがカメラの画角内（前方かつ画像内）にあるか.
 
-    中心で判定するのは、参考実装の filter_boxes_in_camera_fov と同じ方針。
-    隣のカメラに写っている物体が端に描かれるのを防ぐ。
+    中心だけで判定すると、カメラ境界をまたぐ大きな物体が片方のカメラにしか
+    描かれないため、一部でも写るカメラにはすべて描く。
     """
-    center = np.asarray(box["center_ego"], dtype=np.float64).reshape(1, 3)
-    center_camera = transform_ego_to_camera(
-        center,
+    corners_ego = make_box_corners(
+        box["center_ego"], box["size_wlh"],
+        yaw_to_quaternion(box.get("yaw_ego") or 0.0),
+    )
+    corners_camera = transform_ego_to_camera(
+        corners_ego,
         calibrated_sensor["translation"],
         calibrated_sensor["rotation"],
     )
     _, valid = project_camera_points(
-        center_camera,
+        corners_camera,
         np.asarray(calibrated_sensor["camera_intrinsic"], dtype=np.float64),
         image_width, image_height,
         near_plane=NEAR_PLANE,
         filter_outside_image=True,
     )
-    return bool(valid[0])
+    return bool(np.any(valid))
 
 
 # カメラ跨ぎで結合したトラックで色分けするモード。

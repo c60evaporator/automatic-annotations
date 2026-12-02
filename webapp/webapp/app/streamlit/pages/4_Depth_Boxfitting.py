@@ -71,7 +71,7 @@ from app.streamlit.components.box3d_viewer import (
     BOX3D_TEXT_MODES,
     TRACK_KEY_MODES,
     track_key_of,
-    box_center_in_fov,
+    box_corner_in_fov,
     render_box3d_comparison_grid,
     render_box3d_grid,
 )
@@ -3183,14 +3183,14 @@ with cam_tab_view:
             calib = frame["calibrated_sensor"]
             width, height = frame["width"], frame["height"]
 
-            # GT と同じ規則: どのカメラで推定したかに関わらず、中心がこのカメラの
+            # GT と同じ規則: どのカメラで推定したかに関わらず、頂点のどれかがこのカメラの
             # 画角に入るボックスを描く（結合したボックスは代表行のカメラにしか
             # 属さないため）。基準 ego 座標からこのカメラの ego_pose へ移してから投影する
             boxes = [
                 box for box in rebase_boxes_to_ego(
                     shown, reference_ego_pose, frame.get("ego_pose"),
                 )
-                if box_center_in_fov(box, calib, width, height)
+                if box_corner_in_fov(box, calib, width, height)
             ]
 
             gt_boxes = []
@@ -3198,7 +3198,7 @@ with cam_tab_view:
                 gt_boxes = [
                     box for box in gt_boxes_in_ego(annotations, frame["ego_pose"])
                     if box["label"] in enabled_labels
-                    and box_center_in_fov(box, calib, width, height)
+                    and box_corner_in_fov(box, calib, width, height)
                 ]
 
             cam_items.append({
