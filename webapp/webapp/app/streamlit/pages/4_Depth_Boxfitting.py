@@ -1985,7 +1985,7 @@ with pointcloud_tab_view:
         )
         show_ground = st.checkbox(
             "LiDAR Ground", value=settings.SHOW_RAW_LIDAR_GROUND,
-            key="_w_pc_ground", disabled=not show_raw_lidar,
+            key="_w_pc_ground",
         )
         run_info = next((r for r in runs if r["id"] == view_run_id), None) if view_run_id else None
         # use_lidar=False の run にはインスタンスごとの LiDAR 点群が無い

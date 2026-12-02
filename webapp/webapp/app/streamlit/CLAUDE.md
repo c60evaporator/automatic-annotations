@@ -345,7 +345,7 @@ manual編集モードは、以下のようなUIとする
         - 凡例のリスト表示: Show masksがNone以外のとき、Mask Colorに応じてラベル別またはTrack ID別のチェックボックス付き凡例を表示し、チェックしているもののみを表示する
     - PointCloudタブ: 単眼深度推定およびLiDARから作成したインスタンスごと点群を3D散布図で表示する。opt_colには以下ウィジェットを持つ
         - Raw LiDARチェックボックス: チェックすると生のLiDAR点群（全点表示だと重すぎるのでボクセル間引き済。Patchwork++で地面判定された部分は表示しない）を薄い灰色で表示（デフォルト`settings.SHOW_RAW_LIDAR`）
-        - LiDAR Groundチェックボックス: チェックするとLiDAR点群のうちPatchwork++で地面判定された部分（全点表示だと重すぎるのでボクセル間引き済）を茶色で表示（デフォルト`settings.SHOW_RAW_LIDAR_GROUND`。Raw LiDARがオフなら無効）
+        - LiDAR Groundチェックボックス: チェックするとLiDAR点群のうちPatchwork++で地面判定された部分（全点表示だと重すぎるのでボクセル間引き済）を茶色で表示（デフォルト`settings.SHOW_RAW_LIDAR_GROUND`。Raw LiDARは地面以外の点、LiDAR Groundは地面の点を表示するので、両者は独立にオン・オフできる）
         - LiDAR Instancesチェックボックス: チェックするとインスタンスごとのLiDAR点群を表示（中抜けマーカーで、Instance Pointsラジオボタンで指定した段階の点群を、Instance Colorで指定した色で表示）。Use LiDAR=Falseのrunでは無効（デフォルトはrunがUse LiDARならオン。runを切り替えると既定値に戻るよう、ウィジェットのkeyにrun IDを含める）
         - Raw Depthチェックボックス: チェックすると生のDepth点群（全点表示だと重すぎるのでボクセル間引き済）を薄い水色で表示（デフォルト`settings.SHOW_RAW_DEPTH_POINTCLOUD`）
         - Depth Instancesチェックボックス: チェックするとインスタンスごとのDepth点群を表示（円形マーカーで、Instance Pointsラジオボタンで指定した段階の点群を、Instance Colorで指定した色で表示。デフォルトはオン）

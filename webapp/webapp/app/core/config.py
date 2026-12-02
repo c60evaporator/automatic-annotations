@@ -654,7 +654,7 @@ class Settings(BaseSettings):
         "barrier": "ground",
     }
     # ground 方式で使う地面点の、箱の外形からの距離の上限 [m]
-    BOX_BOTTOM_GROUND_RADIUS_DEFAULT: float = 2.0
+    BOX_BOTTOM_GROUND_RADIUS_DEFAULT: float = 4.0
     BOX_BOTTOM_GROUND_RADIUS_MAX: float = 10.0
     # ground 方式に必要な地面点の数。これ以下なら percentile に切り替える
     BOX_BOTTOM_MIN_GROUND_POINTS_DEFAULT: int = 10
@@ -666,7 +666,7 @@ class Settings(BaseSettings):
     BOX_BOTTOM_GROUND_HEIGHT_METHOD_DEFAULT: str = "percentile"
     # percentile 方式の分位点 [%]。中央値（50）より低くするのは、歩道や縁石の
     # 点が混ざると路面より高く出るため
-    BOX_BOTTOM_GROUND_PERCENTILE_DEFAULT: float = 30.0
+    BOX_BOTTOM_GROUND_PERCENTILE_DEFAULT: float = 20.0
 
     # --- ボックス上面の推定 (Box FittingタブのTop Estimationセクション) ---
     # 高さを決めるパーセンタイル。最小・最大をそのまま使うと
