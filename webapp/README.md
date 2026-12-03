@@ -492,3 +492,16 @@ margin                  0.00   0.29     0.27±0.04    0.19〜0.30     37%     -0
     - GroundingDINO: [こちらのリンク](https://github.com/idea-research/groundingdino#luggage-checkpoints)のGroundingDINO-B
     - SAM2: [こちらのリンク](https://github.com/facebookresearch/sam2#sam-21-checkpoints)のsam2.1_hiera_large
     - Depth-Anything-3: [こちらのリンク](https://github.com/bytedance-seed/depth-anything-3)のDA3METRIC-LARGE
+
+## Annotation Rule
+
+### Detection2D manual編集
+
+#### オクルージョン
+
+- 見えない物体はアノテーションしない
+
+#### barrier
+
+- barrierは、物理的に別れているものは別々でアノテーション
+- 別れていることの視認が難しくなるほど離れていたらアノテーションしない

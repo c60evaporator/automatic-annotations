@@ -578,7 +578,7 @@ class Settings(BaseSettings):
     # × 倍率に収まる」条件で結合し、global_track_id を決める。
     # 対象ラベル（車両系だけ。歩行者は 2 人が極端に近いことが多く、誤結合が増える）
     BOX_ORIENT_MERGE_LABELS: list[str] = [
-        "car", "truck", "bus", "trailer", "construction_vehicle",
+        "car", "truck", "bus", "trailer", "construction_vehicle", "bicycle", "motorcycle", "pedestrian", "barrier"
     ]
     DEFAULT_BOX_MERGE_ORIENTATION_DIFF: float = 20.0
     BOX_MERGE_ORIENTATION_DIFF_MAX: float = 45.0
@@ -831,7 +831,7 @@ class Settings(BaseSettings):
     # 移動トラックの位置の修正を行うか。nuScenes 6 シーンでは、修正したフレームの GT との
     # 誤差が平均 1.3 m → 6 m に悪化した（外れ値とされた観測の多くは正しく、トラック内の
     # 別物体の混入や、長さ方向の中心の跳びで平滑化の方がずれていた）ので既定はオフ
-    TRACK_SMOOTHER_CORRECT_MOVING_POSITION_DEFAULT: bool = False
+    TRACK_SMOOTHER_CORRECT_MOVING_POSITION_DEFAULT: bool = True
     # 移動トラックの修正: 位置はマハラノビス距離の二乗がこれを超え、かつずれが
     # Min Position Correction を超えたら平滑化した位置へ移す
     TRACK_SMOOTHER_POSITION_GATE: float = 9.21

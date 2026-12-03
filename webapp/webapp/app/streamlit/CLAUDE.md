@@ -481,6 +481,66 @@ manual編集モードは、以下のようなUIとする
             - Applyボタン: 上で指定したパラメータで点群を作り直してキャンバスに表示する（スライダの無いパラメータ（Small Mask nb_points / min_samples Ratio、Min LiDAR Points to use LiDAR、Max LiDAR Points to use Depth、L-shape Filterの対象ラベル・内部定数等）は推論時の値を引き継ぐ）。Apply後は、インスタンス数・残存点数と「この結果は保存されません（runの記録は実行時のまま）」というキャプションと、推論時との除去点数の比較を表示する。Global Trackの色分けは推論時のカメラ間結合の結果のまま（再フィルタでは結合をやり直さない）
             - Resetボタン: 推論サーバーでの推論実行時の点群表示に戻す（Apply後のみ有効）
 
+#### manual編集モード
+
+- manual編集モードに入った時点で、既存のDepth Boxfittingページのウィジェット（param_col、map_col、view_col、opt_colなど）は全て表示しないようにする
+- 編集結果は新たなdepth_estimation_paramsテーブル、box_fittingsテーブルのレコードとして保存する（元の推論結果を残すため）
+    - 最初に編集モードに入った時点で、これらのテーブルに新たなレコードを追加する
+    - ここで保存した内容は「保存済みの推論結果」エクスパンダーでの選択・表示対象とする
+    - 「保存済みの推論結果」エクスパンダーでmanual編集レコードを選択してmanual編集モードに入った場合、depth_estimation_paramsテーブルに新たなレコードは作成せず編集内容を上書きする
+- 画面最上部に以下のSelect Sampleスライダ、Delete Scene Boxesボタン、Exit Manual Editボタンを表示。これらはバウンディングボックス編集モード中は無効化
+    - Select Sampleスライダ: ここで指定したサンプルを表示・編集対象とする
+    - Delete Scene Boxesボタン: クリックすると「シーン内の全てのmanualボックスを削除します。この操作は取り消しできません」と表示し、OKかCancelを選択できるダイアログを表示。OKを押したときはシーン内の`detection_2d_manual_frames`と`detection_2d_manual_boxes`テーブルのレコードを全削除し、manual編集モードを抜ける
+    - Exit Manual Editボタン: クリックすると通常のDepth Boxfitting画面に戻る
+- ここより下は、画面の左7/8のview_colと右1/8のopt_colに分けて以下のように表示
+    - view_col
+        - 3段に分けて以下のように表示
+            - 上段: FRONT側3カメラのカメラ画像にボックスを3Dで重ねた表示（Box on Camタブと似た表示）
+            - 中段: BEV画面上に点群とボックスを重ねて表示（Box Fittingタブと似た表示）
+            - 下段: BACK側3カメラのカメラ画像にボックスを3Dで重ねた表示（Box on Camタブと似た表示）
+        - どの段も、表示するボックスは、Global Track適用後のもの（Fitted Boxesラジオボタン、Instance ColorラジオボタンでGlobal Trackを選択した場合と同じ）
+        - どの段のボックスをクリックしても、Select for Mergeボタン、Edit BBoxボタンが有効化される
+        - バウンディングボックス編集モードでは、以下のようにボックス操作UIの責務を分ける
+            - 回転・水平移動・幅・長さ: 中段のBEV表示のボックスのみ変更可能。可能であれば、変更したらすぐに上下段のカメラ画像上の3Dボックス表示にも適用したい（Streamlitの仕様上難しいようであれば「Apply Change」ボタンを設置してクリックすると適用されるようにする）
+            - 高さ・底面: ボックス底面位置/高さ変更用number_inputで変更する。変更はすぐに上下段のカメラ画像上の3Dボックス表示にも適用
+    - opt_col
+        - バウンディングボックス編集モードでないとき
+            - Instance Colorラジオボタン
+                - Label
+                - Global Track
+            - Instance Textラジオボタン
+                - Label
+                - Global Track
+            - Select for Mergeボタン: 普段は無効化されているが、view_colでボックスを選択している間は有効化される
+                - 押すとview_colで選択中のボックスをマージ対象としてフラグを立てる
+                - フラグが立っている間はSelect for Mergeボタンを無効化
+                - フラグが立っている間に他のボックスをview_colで選択するとMerge with Selectedボタンが有効化される
+                - view_col以外の位置をクリックするとこのフラグは解除され、Select for Mergeボタンを有効化
+            - Merge with Selectedボタン: 普段は無効化されているが、Select for Mergeフラグが立って他のボックスが選択されている間は有効化される
+                - クリックすると現在選択中のボックスのトラックと、Select for Mergeフラグを立てたボックスのトラックを結合対象として、以下の順で結合処理を走らせる（Box-Orient Based Merge後の新ボックス作成 → マージ後トラックの高さ/幅/長さ補正と基本的には同じ。Min Frames for Size Correctionの条件も同様に適用）
+                    - 以下を新たなボックスとする
+                        - yaw: マージ前の点群数で重み付けした平均yaw
+                        - XY: 両方の凸包をまとめ、そのyawの軸で囲む矩形
+                        - z: 下面は低い方、上面は高い方
+                    - マージ後トラックに所属する全てのフレームを考慮し、以下の順番でBox-Orient Based Merge後の高さ補正 → 見えている面の判定 → 幅補正 → 長さ補正と同様の処理を実施
+                        - ラベルごとに指定した`settings.BOX_HEIGHT_CORRECTIONS`辞書に基づき、全フレームを考慮した高さ補正を実施
+                        - 長さ方向（向きyawの軸）と幅方向（それに直交する軸）それぞれの面が見えているかを判定
+                        - ラベルごとに指定した`settings.BOX_WIDTH_CORRECTIONS`辞書に基づき、全フレームを考慮した幅補正を実施
+                        - ラベルごとに指定した`settings.BOX_WIDTH_CORRECTIONS`辞書に基づき、全フレームを考慮した長さ補正を実施
+            - Edit BBoxボタン
+                - バウンディングボックス選択時のみ有効化される。クリックすると選択中のバウンディングボックス編集モードに入る
+            - ラベル色の凡例
+        - バウンディングボックス編集モードのとき
+            - ボックス底面位置変更用number_input
+            - ボックス高さ変更用number_input
+            - Save BBoxボタン: クリックすると、以下の処理を適用してから変更があったボックスをDB上でUpdate
+                - 以下フローで、サイズ変更を同一トラックの他フレームのボックスにも適用（Box-Orient Based Merge後の見えている面の判定 → 幅補正 → 長さ補正と近いが、ラベルごとの手法変更は適用せず、manual編集したボックスサイズが全てのフレームに適用されるようにする
+                    - 長さ方向（向きyawの軸）と幅方向（それに直交する軸）それぞれの面が見えているかを判定
+                    - 幅補正: 幅方向の面（車両の場合両側面のうちセンサに近い方）が見えている場合、その面を固定して反対側の面の位置を動かす。見えていない場合は両側面の中心を固定して対称に両面を動かす
+                    - 長さ補正: 長さ方向の面（車両の場合前面または後面のうちセンサに近い方）が見えている場合、その面を固定して反対側の面の位置を動かす。見えていない場合は前面と後面の中心を固定して対称に両面を動かす
+                - 回転、移動は他のフレームのボックスには適用しない
+            - Cancel Editボタン
+
 ### 5_Export.py
 - 自動生成した3Dアノテーション（またはGT）を、nuScenes devkitが読めるJSONテーブル群として出力する画面。実装は`app/services/nuscenes_export_service.py`（テーブルの組み立て）と`app/repositories/nuscenes_export.py`（対象行の取り出し）
 - データセット選択（DATASET_ID）がセッションに保存されていない場合、`require_dataset()`でメッセージとmain.pyへのリンクのみ表示する（シーン選択は必須ではない）
