@@ -322,7 +322,7 @@ manual編集モードは、以下のようなUIとする
     - 推論が終了したら、即時に自動保存（失敗・キャンセルしたrunも`status`付きで残す）
     - `depth_estimations`、`lidar_pointclouds`、`box_fittings`テーブルにレコードを追加し、runの`status`・推論時間・カメラ間結合の診断情報（`merge_diagnostics`）を更新する。深度マップ・LiDAR点群の実体は`.npz`として`DERIVED_ROOT`に置き、DBにはパスのみ保持する
     - runが成功した場合、フィッティングしたボックスを`sample_annotations`テーブル（global座標）へ書き込む（`source='auto'`。global_track_idごと（結合しないrunでは（カメラ, track_id）ごと）に`instances`テーブルのレコードを1つ作り、prev/nextチェーンも張る。`depth_estimation_params_id`で生成元のrunを辿れる）。生成したアノテーション数はtoastで通知する
-    - 保存後、同じ(dataset_id, scene_token)のrunが`settings.DEPTH_MAX_RUNS_PER_SCENE`件を超えていれば、新しい順に上限件数を残し、それより古いrunを削除する（CASCADEで紐づく`depth_estimations`、`lidar_pointclouds`、`box_fittings`、`sample_annotations`テーブルのレコードと、`DERIVED_ROOT`配下の派生ファイルも削除される）
+    - 保存後、同じ(dataset_id, scene_token)のrunが`settings.DEPTH_MAX_RUNS_PER_SCENE`件を超えていれば、新しい順に上限件数を残し、それより古いrunのうちmanual編集レコードが参照していないものを削除する（CASCADEで紐づく`depth_estimations`、`lidar_pointclouds`、`box_fittings`、`sample_annotations`テーブルのレコードと、`DERIVED_ROOT`配下の派生ファイルも削除される）
 - `depth_estimation_params`テーブルに当該Sceneのレコードがあれば、param_col中央下部の「保存済みの推論結果（N 件）」エクスパンダーに、ラジオボタン付きでレコード一覧をリスト表示する。各行には表示中のrunを示す「★」、開始時刻、`status`、フィッティング成功数 / 全インスタンス数、生成したアノテーション数、Use LiDAR、run ID（`tools/check_depth_boxfitting.py`の`--run`に渡すため）を表示する。リストの下には「この run を表示」と「削除」ボタンを設置し、押すと以下のように動作する
     - 「この run を表示」ボタン: 押すと後述のview_colで表示される点群や3Dバウンディングボックス等の情報をラジオボタン選択したレコードのものに切り替える
     - 「削除」ボタン: 押すと選択した`depth_estimation_params`テーブルのレコードと、CASCADEで紐づく`depth_estimations`、`lidar_pointclouds`、`box_fittings`、`sample_annotations`テーブルのレコード、および`DERIVED_ROOT`配下の派生ファイルも削除される。選択中のrunが3Dアノテーションを生成している場合は、「削除すると一緒に消えます」という警告をボタンの上に表示する
@@ -484,13 +484,18 @@ manual編集モードは、以下のようなUIとする
 #### manual編集モード
 
 - manual編集モードに入った時点で、既存のDepth Boxfittingページのウィジェット（param_col、map_col、view_col、opt_colなど）は全て表示しないようにする
-- 編集結果は新たなdepth_estimation_paramsテーブル、box_fittingsテーブルのレコードとして保存する（元の推論結果を残すため）
-    - 最初に編集モードに入った時点で、これらのテーブルに新たなレコードを追加する
-    - ここで保存した内容は「保存済みの推論結果」エクスパンダーでの選択・表示対象とする
-    - 「保存済みの推論結果」エクスパンダーでmanual編集レコードを選択してmanual編集モードに入った場合、depth_estimation_paramsテーブルに新たなレコードは作成せず編集内容を上書きする
+- 編集結果は、推論runとは独立したmanual編集レコード（`box_fitting_manual_samples`・`box_fitting_manual_boxes`テーブル）に保存する（元の推論結果を残し、runの保持上限による自動削除の影響を受けないようにするため）。manual編集レコードは1シーンに1つのみとする
+    - `box_fitting_manual_samples`: サンプルごとに1行。status（"auto-annotated" / "reviewed" / "approved"）と、引き継ぎ元のrun（`source_params_id`）を持つ
+    - `box_fitting_manual_boxes`: ボックスごとに1行。sample_token、トラックID（`manual_track_id`）、ラベル、ボックス（そのsampleの基準ego座標の`center_ego` / `size_wlh` / `yaw_ego`）、手修正フラグ（`manually_modified`。Rerun Track Smootherで補正しない印）、引き継ぎ元の`box_fittings`の行、および寸法補正・結合・Track Smootherに使う値（センサー原点、BEV凸包、点数、LiDAR点を含むか）を持つ
+    - 点群・凸包の表示は、`source_params_id`のrunの保存値を読む。manualが参照しているrunは、runの保持上限による自動削除の対象から外す。「削除」ボタンで消す場合は「manual編集の点群表示に使われています」という警告をボタンの上に表示する（消した後もmanualのボックスは残る）
+- 「保存済みの推論結果」エクスパンダーには、manual編集レコードがあればrunに加えてラジオボタンの選択肢に含め、デフォルトの選択肢とする。選択に応じ、以下のようにmanual編集モードに入れるようにする（Detection2Dページと同じ規則）
+    - manualのレコードを選択しているとき: 「manual編集」ボタンを設置し、これを押すと既存のmanualボックスを表示した状態でmanual編集モードに入る
+    - manualレコードが存在せず、`status='succeeded'`の自動のrunレコードを選択しているとき: 「manual編集」ボタンを設置し、これを押すと選択中のrunのボックスを引き継いでmanual編集モードに入る。この時点で、runの全サンプル分の`box_fitting_manual_samples`（status="auto-annotated"）と、runの最終ボックス（`is_primary`かつ`status="fitted"`の行。トラックIDはglobal_track_id）の`box_fitting_manual_boxes`をCreateする
+    - manualレコードが存在し、自動のrunレコードを選択しているとき: manual編集に入るボタンを設置しない（manualレコード選択状態からしかmanual編集モードに入らせないことを意図）
+- manualのボックスは`sample_annotations`テーブルに`source='manual'`で書き込む（`instances`もmanual_track_idごとに作り、prev/nextチェーンを張る）。manualのボックスをDBで変更するたびに、そのシーンの`source='manual'`のアノテーションを作り直す
 - 画面最上部に以下のSelect Sampleスライダ、Delete Scene Boxesボタン、Exit Manual Editボタンを表示。これらはバウンディングボックス編集モード中は無効化
-    - Select Sampleスライダ: ここで指定したサンプルを表示・編集対象とする
-    - Delete Scene Boxesボタン: クリックすると「シーン内の全てのmanualボックスを削除します。この操作は取り消しできません」と表示し、OKかCancelを選択できるダイアログを表示。OKを押したときはシーン内の`detection_2d_manual_frames`と`detection_2d_manual_boxes`テーブルのレコードを全削除し、manual編集モードを抜ける
+    - Select Sampleスライダ: ここで指定したサンプルを表示・編集対象とする。`box_fitting_manual_samples`にレコードがあるSampleを選択可能な対象とする
+    - Delete Scene Boxesボタン: クリックすると「シーン内の全てのmanualボックスを削除します。この操作は取り消しできません」と表示し、OKかCancelを選択できるダイアログを表示。OKを押したときはシーン内の`box_fitting_manual_samples`と`box_fitting_manual_boxes`テーブルのレコード、および`source='manual'`のアノテーションを全削除し、manual編集モードを抜ける（自動のrunは削除しない）
     - Exit Manual Editボタン: クリックすると通常のDepth Boxfitting画面に戻る
 - ここより下は、画面の左7/8のview_colと右1/8のopt_colに分けて以下のように表示
     - view_col
@@ -498,13 +503,17 @@ manual編集モードは、以下のようなUIとする
             - 上段: FRONT側3カメラのカメラ画像にボックスを3Dで重ねた表示（Box on Camタブと似た表示）
             - 中段: BEV画面上に点群とボックスを重ねて表示（Box Fittingタブと似た表示）
             - 下段: BACK側3カメラのカメラ画像にボックスを3Dで重ねた表示（Box on Camタブと似た表示）
-        - どの段も、表示するボックスは、Global Track適用後のもの（Fitted Boxesラジオボタン、Instance ColorラジオボタンでGlobal Trackを選択した場合と同じ）
-        - どの段のボックスをクリックしても、Select for Mergeボタン、Edit BBoxボタンが有効化される
+        - どの段も、表示するボックスはmanualのボックス（トラックはmanual_track_id。初期値は引き継いだrunのglobal_track_id）
+        - どの段のボックスをクリックしても、Select for Mergeボタン、Edit BBoxボタン、Delete BBoxボタン、Delete Trackボタンが有効化される（カメラ画像は投影したボックスの多角形で、BEVは矩形でクリック位置を判定する）。選択中のボックスとSelect for Mergeで選んだボックスは、それぞれ見分けられるよう強調表示する
         - バウンディングボックス編集モードでは、以下のようにボックス操作UIの責務を分ける
-            - 回転・水平移動・幅・長さ: 中段のBEV表示のボックスのみ変更可能。可能であれば、変更したらすぐに上下段のカメラ画像上の3Dボックス表示にも適用したい（Streamlitの仕様上難しいようであれば「Apply Change」ボタンを設置してクリックすると適用されるようにする）
+            - 回転・水平移動・幅・長さ: 中段のBEV表示のボックスのみマウス操作で変更可能（移動・回転ハンドル・辺のハンドルを持つComponents v2の部品）。マウスを離した時点で上下段のカメラ画像上の3Dボックス表示にも適用する（Apply Changeボタンは設けない。ドラッグ中はBEVのボックスだけが動く）
+                - x, y, l, w, yawはnumber_inputでも変更できるようにする。変更はすぐに上下段のカメラ画像上の3Dボックス表示にも適用（BEVでの操作とnumber_inputは双方向に同期させる）
             - 高さ・底面: ボックス底面位置/高さ変更用number_inputで変更する。変更はすぐに上下段のカメラ画像上の3Dボックス表示にも適用
+            - number_inputの値は、選択中のsampleの基準ego座標（xが前方、yが左方 [m]、yawは度）とする
     - opt_col
         - バウンディングボックス編集モードでないとき
+            - Mark Scene Reviewedボタン: クリックするとOK/Cancelの確認ダイアログを表示し、OKを押すとシーン内の全Sampleの`box_fitting_manual_samples`レコードのうち、statusが"auto-annotated"のものを"reviewed"にする（"approved"のレコードは変更しない）。対象が0件のとき、およびバウンディングボックス編集モード中は無効化する
+            - Mark Reviewedボタン: クリックすると、`box_fitting_manual_samples`テーブルの選択中のSampleのレコードのstatusを"reviewed"にする。statusが"reviewed"のときは「Unmark Reviewed」ボタンに切り替わり、クリックするとstatusを"auto-annotated"に戻す。"reviewed"のSampleでボックスを編集・追加・削除してもstatusは"reviewed"のまま変えない（Select Sampleスライダの上に、選択中のSampleのstatusを表示する）
             - Instance Colorラジオボタン
                 - Label
                 - Global Track
@@ -515,26 +524,45 @@ manual編集モードは、以下のようなUIとする
                 - 押すとview_colで選択中のボックスをマージ対象としてフラグを立てる
                 - フラグが立っている間はSelect for Mergeボタンを無効化
                 - フラグが立っている間に他のボックスをview_colで選択するとMerge with Selectedボタンが有効化される
-                - view_col以外の位置をクリックするとこのフラグは解除され、Select for Mergeボタンを有効化
+                - Cancel Mergeボタンをクリックするとこのフラグは解除され、Select for Mergeボタンを有効化
             - Merge with Selectedボタン: 普段は無効化されているが、Select for Mergeフラグが立って他のボックスが選択されている間は有効化される
                 - クリックすると現在選択中のボックスのトラックと、Select for Mergeフラグを立てたボックスのトラックを結合対象として、以下の順で結合処理を走らせる（Box-Orient Based Merge後の新ボックス作成 → マージ後トラックの高さ/幅/長さ補正と基本的には同じ。Min Frames for Size Correctionの条件も同様に適用）
-                    - 以下を新たなボックスとする
-                        - yaw: マージ前の点群数で重み付けした平均yaw
+                    - 同じサンプルに両方のトラックのボックスがある場合は、以下を新たなボックスとする（片方のトラックにしかボックスが無いサンプルは、そのボックスをそのまま使う）
+                        - yaw: マージ前の点群数で重み付けした平均yaw（180度違う向きは同じとみなして揃える）
                         - XY: 両方の凸包をまとめ、そのyawの軸で囲む矩形
                         - z: 下面は低い方、上面は高い方
+                        - ラベルは点数が多い方を採用
+                    - 結合後のトラックIDは、Select for Mergeで選んだボックスのトラックのものとする
                     - マージ後トラックに所属する全てのフレームを考慮し、以下の順番でBox-Orient Based Merge後の高さ補正 → 見えている面の判定 → 幅補正 → 長さ補正と同様の処理を実施
                         - ラベルごとに指定した`settings.BOX_HEIGHT_CORRECTIONS`辞書に基づき、全フレームを考慮した高さ補正を実施
                         - 長さ方向（向きyawの軸）と幅方向（それに直交する軸）それぞれの面が見えているかを判定
                         - ラベルごとに指定した`settings.BOX_WIDTH_CORRECTIONS`辞書に基づき、全フレームを考慮した幅補正を実施
-                        - ラベルごとに指定した`settings.BOX_WIDTH_CORRECTIONS`辞書に基づき、全フレームを考慮した長さ補正を実施
+                        - ラベルごとに指定した`settings.BOX_LENGTH_CORRECTIONS`辞書に基づき、全フレームを考慮した長さ補正を実施
+            - Cancel Mergeボタン: 普段は無効化されているが、Select for Mergeフラグが立って他のボックスが選択されている間は有効化される。押すとSelect for Mergeフラグがキャンセルされる
             - Edit BBoxボタン
                 - バウンディングボックス選択時のみ有効化される。クリックすると選択中のバウンディングボックス編集モードに入る
+            - Delete BBoxボタン: バウンディングボックス選択時のみ有効化される。クリックするとDelete/Cancelの警告ダイアログを表示し、Deleteを押すと選択中のバウンディングボックス（選択中のSampleの1つ）をDBからDeleteする
+            - Delete Trackボタン: バウンディングボックス選択時のみ有効化される。クリックするとDelete/Cancelの警告ダイアログ（削除するボックス数を表示）を表示し、Deleteを押すと選択中のボックスのトラックの全Sampleのボックスをまとめて DB からDeleteする
+            - Add BBoxボタン: クリックすると、Labelラジオボタンのラベルのバウンディングボックスを新しいトラックとして挿入し、その編集モードに入る。挿入後の操作UIはEdit BBoxのときと同じ。既存トラックの欠けたSampleを埋めたい場合は、挿入後にMerge with Selectedで既存トラックとつなぐ
+                - 位置: 自車前方`settings.MANUAL_BOX3D_ADD_FORWARD_M`（10m）、yawは0度（自車と同じ向き）
+                - 底面: 選択中のSampleの他のボックスの底面高さの中央値（ボックスが無ければ`settings.MANUAL_BOX3D_ADD_BOTTOM_Z`）
+                - サイズ: ラベルの`settings.DEFAULT_BOX_SIZES`を使用
+            - Labelラジオボタン: Add BBoxのラベル指定用（ラベルの選択肢はconfigの全ラベル）
+            - Rerun Track Smoother: 現在のボックスに対してTrack Smoother以降の処理（初回平滑化、静止判定、静止判定結果に応じたトラックの補正と結合、結合したトラックの高さ補正・幅補正・長さ補正）を実施。
+                - 手修正したボックスには固定フラグをつけておき、補正対象としない。未修正のボックスのみを補正対象とする
+                - パラメータはベースとした推論結果のものを引き継いでそのまま使用
+                - 処理は推論サーバーの`track_smoother.py`・`box_size.py`を使うため、manualのボックスを渡して結果を返す同期APIを推論サーバーに追加する（Filter ParamsのApplyで使う`/refilter`と同じ方式）。結果のボックスとトラックIDでmanualのボックスを更新する
             - ラベル色の凡例
         - バウンディングボックス編集モードのとき
+            - Labelラジオボタン: 編集中のボックスのラベルを変更する（Save BBoxで、同じトラックの全Sampleのボックスのラベルも変更する）
+            - xy変更用number_input
+            - lw変更用number_input
+            - yaw変更用number_input
             - ボックス底面位置変更用number_input
             - ボックス高さ変更用number_input
             - Save BBoxボタン: クリックすると、以下の処理を適用してから変更があったボックスをDB上でUpdate
-                - 以下フローで、サイズ変更を同一トラックの他フレームのボックスにも適用（Box-Orient Based Merge後の見えている面の判定 → 幅補正 → 長さ補正と近いが、ラベルごとの手法変更は適用せず、manual編集したボックスサイズが全てのフレームに適用されるようにする
+                - 以下フローで、サイズ変更を同一トラックの他フレームのボックスにも適用（Box-Orient Based Merge後の見えている高さ補正 → 面の判定 → 幅補正 → 長さ補正と近いが、ラベルごとの手法変更は適用せず、manual編集したボックスサイズが全てのフレームに適用されるようにする
+                    - 高さ補正: manual編集したボックスサイズをそのまま適用
                     - 長さ方向（向きyawの軸）と幅方向（それに直交する軸）それぞれの面が見えているかを判定
                     - 幅補正: 幅方向の面（車両の場合両側面のうちセンサに近い方）が見えている場合、その面を固定して反対側の面の位置を動かす。見えていない場合は両側面の中心を固定して対称に両面を動かす
                     - 長さ補正: 長さ方向の面（車両の場合前面または後面のうちセンサに近い方）が見えている場合、その面を固定して反対側の面の位置を動かす。見えていない場合は前面と後面の中心を固定して対称に両面を動かす
@@ -549,11 +577,12 @@ manual編集モードは、以下のようなUIとする
     - 対象シーンラジオボタン（横並び）: 以下の選択肢を持つ（デフォルトは「選択したシーンのみ」）
         - 選択したシーンのみ: 下にシーンのmultiselect（シーン名とsample数を表示）を表示し、選んだシーンのみを出力する。初期値はセッションで選択中のシーン（無ければ先頭のシーン）
         - データセット全体: データセット内の全シーンを出力する
-    - アノテーションラジオボタン: 出力する`sample_annotations`の生成元（`source`列）を指定する。以下の選択肢を持つ（デフォルトは「自動生成のみ」）。手修正（`source='manual'`）はいずれの選択肢にも含まれない
+    - アノテーションラジオボタン: 出力する`sample_annotations`の生成元（`source`列）を指定する。以下の選択肢を持つ（デフォルトは「自動生成のみ」）
+        - manual優先（source=manual / auto）: Depth Boxfittingのmanual編集レコードがあるシーンはmanualのアノテーションを、無いシーンは自動生成のアノテーションを出力する（Box Fitting run で絞るSelectboxは自動生成側にだけ効く）
         - 自動生成のみ（source=auto）: Depth Boxfittingで生成したアノテーションのみ
         - GT のみ（source=imported）: インポートしたGTのアノテーションのみ
         - 両方: 自動生成とGTの両方
-    - Box Fitting run で絞るSelectbox: アノテーションが「自動生成のみ」または「両方」のときのみ表示。対象シーンの先頭（multiselectで最初に選んだシーン、データセット全体のときはデータセットの先頭シーン）の`status='succeeded'`の`depth_estimation_params`のrun（開始時刻とアノテーション数を表示）から選び、そのrunが生成した自動アノテーションのみを出力する。デフォルトは「すべての run」（絞らない）。成功したrunが無く「自動生成のみ」のときは、「先に Depth Estimation & Box Fitting を実行してください。」という警告を表示する
+    - Box Fitting run で絞るSelectbox: アノテーションが「自動生成のみ」「両方」「manual優先」のときのみ表示。対象シーンの先頭（multiselectで最初に選んだシーン、データセット全体のときはデータセットの先頭シーン）の`status='succeeded'`の`depth_estimation_params`のrun（開始時刻とアノテーション数を表示）から選び、そのrunが生成した自動アノテーションのみを出力する。デフォルトは「すべての run」（絞らない）。成功したrunが無く「自動生成のみ」のときは、「先に Depth Estimation & Box Fitting を実行してください。」という警告を表示する
     - バージョン名テキスト入力: 出力ディレクトリ名（nuScenesのversionに相当）。デフォルトは"v1.0-auto"
 - info_colに、出力されるもの（devkitが読むJSONテーブル13種類。画像・LiDARファイルは含まない）と使い方（解凍したフォルダを元データセットのdatarootに置き、`NuScenes(version=..., dataroot=...)`で読み込む）の説明を表示する
 - 画面中央に「エクスポート」ボタンを設置（シーンが無ければ無効）。押すと以下の処理を行い、結果をsession_stateに保持する（ダウンロードボタンの再描画で消えないように）
