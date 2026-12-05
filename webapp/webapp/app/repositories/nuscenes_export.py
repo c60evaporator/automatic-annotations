@@ -12,9 +12,11 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models.ann_intermediate import BoxFittingManualSample
 from app.models.annotation import (
     SOURCE_AUTO,
     SOURCE_IMPORTED,
+    SOURCE_MANUAL,
     Attribute,
     Category,
     Instance,
@@ -29,10 +31,13 @@ from app.models.sensor import CalibratedSensor, EgoPose, SampleData, Sensor
 ANNOTATION_SOURCE_AUTO = "auto"
 ANNOTATION_SOURCE_GT = "gt"
 ANNOTATION_SOURCE_BOTH = "both"
+# manual 編集レコードがあるシーンは manual、無いシーンは自動生成
+ANNOTATION_SOURCE_MANUAL_PRIORITY = "manual_priority"
 ANNOTATION_SOURCES = (
     ANNOTATION_SOURCE_AUTO,
     ANNOTATION_SOURCE_GT,
     ANNOTATION_SOURCE_BOTH,
+    ANNOTATION_SOURCE_MANUAL_PRIORITY,
 )
 
 _SOURCE_FILTER = {
@@ -173,13 +178,41 @@ class NuScenesExportRepository:
         """対象サンプルのアノテーションを返す.
 
         Args:
-            source: 'auto' | 'gt' | 'both'
+            source: 'auto' | 'gt' | 'both' | 'manual_priority'
             depth_estimation_params_id: 指定すると、その run が生成した
-                自動アノテーションだけに絞る（run ごとに出し分けるため）
+                自動アノテーションだけに絞る（run ごとに出し分けるため）。
+                manual_priority では自動生成側にだけ効く
         """
         if not sample_tokens:
             return []
-        sources = _SOURCE_FILTER.get(source, (SOURCE_AUTO,))
+        if source == ANNOTATION_SOURCE_MANUAL_PRIORITY:
+            # manual 編集レコードがあるシーンの sample は manual、それ以外は自動生成
+            manual_scenes = select(BoxFittingManualSample.scene_token).distinct()
+            manual_samples = set(self.session.scalars(
+                select(Sample.token).where(
+                    Sample.token.in_(sample_tokens),
+                    Sample.scene_token.in_(manual_scenes),
+                )
+            ))
+            auto_samples = [t for t in sample_tokens if t not in manual_samples]
+            return (
+                self._list_annotations(sorted(manual_samples), (SOURCE_MANUAL,), None)
+                + self._list_annotations(
+                    auto_samples, (SOURCE_AUTO,), depth_estimation_params_id)
+            )
+        return self._list_annotations(
+            sample_tokens, _SOURCE_FILTER.get(source, (SOURCE_AUTO,)),
+            depth_estimation_params_id,
+        )
+
+    def _list_annotations(
+        self,
+        sample_tokens: list[str],
+        sources: tuple[str, ...],
+        depth_estimation_params_id: str | None,
+    ) -> list[dict[str, Any]]:
+        if not sample_tokens:
+            return []
         stmt = select(SampleAnnotation).where(
             SampleAnnotation.sample_token.in_(sample_tokens),
             SampleAnnotation.source.in_(sources),

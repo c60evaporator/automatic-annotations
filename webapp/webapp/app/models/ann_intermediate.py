@@ -949,3 +949,106 @@ class BoxFitting3D(Base):
     instance_tracking_2d: Mapped["InstanceTracking2D"] = relationship(
         back_populates="box_fittings"
     )
+
+
+class BoxFittingManualSample(Base):
+    """manual 編集した 3D ボックスの sample 単位の確定状態.
+
+    推論 run とは独立に持ち、1 sample に 1 行だけ存在する（manual は 1 シーン 1 つ）。
+    ボックスが 0 個の行は「この sample には物体が無い」と確定した状態を表す。
+    """
+    __tablename__ = "box_fitting_manual_samples"
+    __table_args__ = (
+        Index("ix_box_fitting_manual_samples_scene_status", "scene_token", "status"),
+    )
+    # Columns
+    id:         Mapped[str] = mapped_column(String, primary_key=True)
+    dataset_id: Mapped[str] = mapped_column(
+        ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    scene_token: Mapped[str] = mapped_column(
+        ForeignKey("scenes.token", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # 1 sample 1 行の制約
+    sample_token: Mapped[str] = mapped_column(
+        ForeignKey("samples.token", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    # 確認状態（MANUAL_STATUS_*）
+    status: Mapped[str] = mapped_column(
+        String, nullable=False, server_default=text(f"'{MANUAL_STATUS_AUTO_ANNOTATED}'")
+    )
+    # ボックスを引き継いだ run。点群・凸包の表示はこの run の保存値を読む。
+    # 参照されている run は保持上限による自動削除から外す（手で消すと NULL になる）
+    source_params_id: Mapped[str | None] = mapped_column(
+        ForeignKey("depth_estimation_params.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+    # Relationships
+    dataset: Mapped["Dataset"] = relationship()
+    scene:   Mapped["Scene"]   = relationship()
+    manual_boxes: Mapped[list["BoxFittingManualBox"]] = relationship(
+        back_populates="manual_sample",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class BoxFittingManualBox(Base):
+    """manual 編集した 3D ボックス（その sample の基準 ego 座標）"""
+    __tablename__ = "box_fitting_manual_boxes"
+    __table_args__ = (
+        # トラック単位の取得（サイズの反映・結合・Delete Track）
+        Index("ix_box_fitting_manual_boxes_sample_track", "manual_sample_id", "manual_track_id"),
+    )
+    # Columns
+    id:         Mapped[str] = mapped_column(String, primary_key=True)
+    dataset_id: Mapped[str] = mapped_column(
+        ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    manual_sample_id: Mapped[str] = mapped_column(
+        ForeignKey("box_fitting_manual_samples.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    # シーン内で一意なトラック ID（初期値は引き継いだ run の global_track_id）
+    manual_track_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String, nullable=False)
+    center_ego: Mapped[list] = mapped_column(JSON, nullable=False)  # [x, y, z]
+    size_wlh:   Mapped[list] = mapped_column(JSON, nullable=False)  # [w, l, h]
+    yaw_ego:    Mapped[float] = mapped_column(Float, nullable=False)  # [rad]
+    # 手で編集したか。Rerun Track Smoother はこの印のボックスを補正しない
+    manually_modified: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("0")
+    )
+    # 引き継ぎ元の Box Fitting の代表行（run を消すと NULL）
+    source_box_fitting_id: Mapped[str | None] = mapped_column(
+        ForeignKey("box_fittings.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # --- 寸法補正・結合・Track Smoother に使う値（run を消しても使えるよう複製する）---
+    # 点数が最も多いカメラの位置（基準 ego 座標の XY）。見えている面の判定に使う
+    sensor_origin_xy: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # 結合したカメラの凸包をまとめたもの（BEV の XY）。{"points": [[x, y], ...]}
+    hull_xy: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # 当てはめに使った点数（結合の向きの重み・ラベルの採用に使う）
+    num_points: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    # LiDAR の実点数（sample_annotations.num_lidar_pts に入れる）
+    num_points_lidar: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    # 当てはめた点群に LiDAR 点を含むか（Track Smoother の観測ノイズの切り替え）
+    has_lidar: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("0")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+    # Relationships
+    dataset: Mapped["Dataset"] = relationship()
+    manual_sample: Mapped["BoxFittingManualSample"] = relationship(
+        back_populates="manual_boxes"
+    )

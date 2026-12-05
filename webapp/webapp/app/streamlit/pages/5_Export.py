@@ -13,6 +13,7 @@ from app.repositories.nuscenes_export import (
     ANNOTATION_SOURCE_AUTO,
     ANNOTATION_SOURCE_BOTH,
     ANNOTATION_SOURCE_GT,
+    ANNOTATION_SOURCE_MANUAL_PRIORITY,
 )
 from app.services.nuscenes_export_service import cleanup_export, export_nuscenes
 from app.streamlit import state as S
@@ -24,6 +25,7 @@ from app.streamlit.data_access import (
 
 # 表示名 → サービスへ渡す値
 SOURCE_LABELS = {
+    "manual優先（source=manual / auto）": ANNOTATION_SOURCE_MANUAL_PRIORITY,
     "自動生成のみ（source=auto）": ANNOTATION_SOURCE_AUTO,
     "GT のみ（source=imported）": ANNOTATION_SOURCE_GT,
     "両方": ANNOTATION_SOURCE_BOTH,
@@ -58,12 +60,17 @@ with param_col:
     else:
         selected_scenes = None
 
-    source_label = st.radio("アノテーション", list(SOURCE_LABELS), index=0)
+    # 既定は「自動生成のみ」（manual優先は先頭に置くが、既定にはしない）
+    source_label = st.radio(
+        "アノテーション", list(SOURCE_LABELS),
+        index=list(SOURCE_LABELS.values()).index(ANNOTATION_SOURCE_AUTO),
+    )
     source = SOURCE_LABELS[source_label]
 
     # 自動生成を含む場合のみ、run を絞れるようにする
     run_id = None
-    if source in (ANNOTATION_SOURCE_AUTO, ANNOTATION_SOURCE_BOTH):
+    if source in (ANNOTATION_SOURCE_AUTO, ANNOTATION_SOURCE_BOTH,
+                  ANNOTATION_SOURCE_MANUAL_PRIORITY):
         scene_for_runs = (
             selected_scenes[0] if selected_scenes
             else (scenes[0]["token"] if scenes else None)

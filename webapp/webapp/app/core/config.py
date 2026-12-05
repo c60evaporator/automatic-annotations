@@ -263,6 +263,10 @@ class Settings(BaseSettings):
     MANUAL_BOX_SIZE_RATIO: float = 40.0
     # DEFAULT_BOX_SIZES に無いラベルで使う (length, width, height) [m]
     MANUAL_BOX_FALLBACK_SIZE: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    # Depth Boxfitting の manual 編集で Add BBox が挿入する 3D ボックスの位置
+    # （基準 ego 座標。自車前方の距離 [m] と、他のボックスが無いときの底面の z [m]）
+    MANUAL_BOX3D_ADD_FORWARD_M: float = 10.0
+    MANUAL_BOX3D_ADD_BOTTOM_Z: float = 0.0
     # Show All Cameras の 3 列 2 段の並び（上段 FRONT、下段 BACK）
     MANUAL_CAM_GRID_ORDER: list[list[str]] = [
         ["CAM_FRONT_LEFT", "CAM_FRONT", "CAM_FRONT_RIGHT"],

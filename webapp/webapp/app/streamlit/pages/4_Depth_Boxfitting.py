@@ -19,7 +19,7 @@ import numpy as np
 import streamlit as st
 
 from app.core.config import get_settings
-from app.models.ann_intermediate import IOU_LABEL_MATCHES
+from app.models.ann_intermediate import IOU_LABEL_MATCHES, RUN_STATUS_SUCCEEDED
 from app.services.camera_service import order_cameras
 from app.services.depth_boxfitting_service import (
     build_boxfitting_payload,
@@ -28,6 +28,7 @@ from app.services.depth_boxfitting_service import (
     finalize_run,
     resolve_display_run,
 )
+from app.services import depth_boxfitting_manual_service as manual_svc
 from app.services.depth_pointcloud import depth_to_ego_points
 from app.services.box_orientation_service import (
     ORIENTATION_METRICS_KEY,
@@ -52,6 +53,7 @@ from app.services.inference_client import (
     submit_boxfitting,
 )
 from app.streamlit import state as S
+from app.streamlit.boxfit_manual_mode import render_manual_mode
 from app.streamlit.components.sample_token import render_sample_token
 from app.streamlit.components.depth_viewer import colorize_depth, render_depth_grid
 from app.streamlit.components.det2d_viewer import render_label_legend
@@ -119,6 +121,12 @@ cam_sensors = order_cameras(list_sensors(dataset_id, modality="camera"))
 settings = get_settings()
 
 st.subheader("Depth Estimation & Box Fitting")
+
+# manual 編集モード中は、通常の画面を出さずに編集画面だけを描く
+if st.session_state.get(S.BOXFIT_MANUAL_MODE):
+    render_manual_mode(dataset_id, scene_token, dataset, scene, samples, cam_sensors)
+    S.render_selection_sidebar(dataset_name=dataset["name"], scene_name=scene["name"])
+    st.stop()
 
 JOB_ID = S.BOXFIT_JOB_ID
 PENDING_RUN = S.BOXFIT_PENDING_RUN_ID
@@ -1738,46 +1746,113 @@ with param_col:
 # ------------------------------------------------------------------
 # Saved runs
 # ------------------------------------------------------------------
+# manual は run と別物なので、ラジオボタンの選択肢では run の id と重ならない印を使う
+MANUAL_OPTION = "__manual__"
+
+
+def _enter_manual_mode() -> None:
+    st.session_state[S.BOXFIT_MANUAL_MODE] = True
+    st.session_state.pop(S.BOXFIT_MANUAL_EDIT, None)
+    st.session_state.pop(S.BOXFIT_MANUAL_SELECTED, None)
+
+
 with param_col:
     runs = list_boxfitting_runs(dataset_id, scene_token)
-    if runs:
-        with st.expander(f"保存済みの推論結果（{len(runs)} 件）", expanded=False):
+    manual_summary = manual_svc.summarize(dataset_id, scene_token)
+    has_manual = manual_summary["nbr_samples"] > 0
+    if runs or has_manual:
+        n_items = len(runs) + (1 if has_manual else 0)
+        with st.expander(f"保存済みの推論結果（{n_items} 件）", expanded=False):
             current = st.session_state.get(VIEW_RUN_ID)
+
+            def _manual_label() -> str:
+                by = manual_summary["by_status"]
+                updated = manual_summary["updated_at"]
+                updated_s = f"  更新 {updated.strftime('%m-%d %H:%M:%S')}" if updated else ""
+                # manual は run と別物なので、色と絵文字で目立たせる
+                return (f":orange-background[**✏️ manual編集**]  "
+                        f"{manual_summary['nbr_samples']} samples / "
+                        f"{manual_summary['nbr_boxes']} boxes  "
+                        f"reviewed {by.get('reviewed', 0) + by.get('approved', 0)}"
+                        f"/{manual_summary['nbr_samples']}{updated_s}")
 
             def _run_label(run: dict) -> str:
                 mark = "★ " if run["id"] == current else ""
+                refs = " / manual参照" if run["nbr_manual_samples"] else ""
                 return (f"{mark}{run['started_at'].strftime('%m-%d %H:%M:%S')}  "
                         f"[{run['status']}]  {run['nbr_fitted']}/{run['nbr_box_fittings']} fitted  "
                         f"ann {run['nbr_annotations']}  lidar={run['use_lidar']}  {run['model_name']}"
+                        f"{refs}"
                         # tools/check_depth_boxfitting.py の --run に渡す ID
                         f"  run={run['id']}")
 
-            options = [r["id"] for r in runs]
+            options = ([MANUAL_OPTION] if has_manual else []) + [r["id"] for r in runs]
             labels = {r["id"]: _run_label(r) for r in runs}
+            if has_manual:
+                labels[MANUAL_OPTION] = _manual_label()
+            # manual があればそれを既定の選択肢にする
+            default_option = MANUAL_OPTION if has_manual else current
             selected_run = st.radio(
                 "表示する run", options,
-                index=options.index(current) if current in options else 0,
-                format_func=lambda rid: labels[rid], key="_w_boxfit_run_select",
+                index=options.index(default_option) if default_option in options else 0,
+                format_func=lambda rid: labels[rid],
+                # manual の有無で選択肢が変わる。キーを分けて、manual ができたら
+                # 既定（manual）から選び直させる
+                key=f"_w_boxfit_run_select_{int(has_manual)}",
             )
-            show_col, delete_col = st.columns(2)
+            selected_is_manual = selected_run == MANUAL_OPTION
+            target = None if selected_is_manual else next(
+                r for r in runs if r["id"] == selected_run
+            )
+            running = bool(st.session_state.get(JOB_ID))
+            show_col, manual_col, delete_col = st.columns(3)
             with show_col:
-                if st.button("この run を表示", width="content",
-                             disabled=selected_run == current):
+                if target is not None and st.button(
+                        "この run を表示", width="content", disabled=selected_run == current):
                     st.session_state[VIEW_RUN_ID] = selected_run
                     st.rerun()
+            with manual_col:
+                # manual 編集には、manual を選んでいるとき、または
+                # manual が無いシーンで run を選んでいるときだけ入れる
+                if selected_is_manual:
+                    if st.button("manual編集", type="primary", width="content",
+                                 disabled=running):
+                        _enter_manual_mode()
+                        st.rerun()
+                elif not has_manual:
+                    ok = target["status"] == RUN_STATUS_SUCCEEDED
+                    if st.button(
+                        "manual編集", width="content", disabled=running or not ok,
+                        help=("選択中の run のボックスを manual に引き継いで編集を始める"
+                              if ok else "成功した run からのみ manual を作れます"),
+                    ):
+                        try:
+                            manual_svc.create_from_run(dataset_id, scene_token, selected_run)
+                        except ValueError as exc:
+                            st.error(str(exc))
+                        else:
+                            clear_caches()
+                            _enter_manual_mode()
+                            st.rerun()
             with delete_col:
-                target = next(r for r in runs if r["id"] == selected_run)
-                if target["nbr_annotations"]:
-                    st.warning(
-                        f"この run は 3D アノテーションを {target['nbr_annotations']} 件"
-                        "生成しています。削除すると一緒に消えます。"
-                    )
-                if st.button("削除", width="content"):
-                    delete_run(selected_run)
-                    if current == selected_run:
-                        st.session_state.pop(VIEW_RUN_ID, None)
-                    clear_caches()
-                    st.rerun()
+                # manual の削除は manual 編集モードの Delete Scene Boxes で行う
+                if target is not None:
+                    if target["nbr_annotations"]:
+                        st.warning(
+                            f"この run は 3D アノテーションを {target['nbr_annotations']} 件"
+                            "生成しています。削除すると一緒に消えます。"
+                        )
+                    if target["nbr_manual_samples"]:
+                        st.warning(
+                            "この run は manual編集の点群表示に使われています"
+                            "（削除しても manual のボックスは残ります）"
+                        )
+                    if st.button("削除", width="content"):
+                        delete_run(selected_run)
+                        if current == selected_run:
+                            st.session_state.pop(VIEW_RUN_ID, None)
+                        clear_caches()
+                        st.rerun()
 
 # ------------------------------------------------------------------
 # Sample selection / map

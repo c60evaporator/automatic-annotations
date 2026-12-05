@@ -486,7 +486,7 @@ manual編集モードは、以下のようなUIとする
 - manual編集モードに入った時点で、既存のDepth Boxfittingページのウィジェット（param_col、map_col、view_col、opt_colなど）は全て表示しないようにする
 - 編集結果は、推論runとは独立したmanual編集レコード（`box_fitting_manual_samples`・`box_fitting_manual_boxes`テーブル）に保存する（元の推論結果を残し、runの保持上限による自動削除の影響を受けないようにするため）。manual編集レコードは1シーンに1つのみとする
     - `box_fitting_manual_samples`: サンプルごとに1行。status（"auto-annotated" / "reviewed" / "approved"）と、引き継ぎ元のrun（`source_params_id`）を持つ
-    - `box_fitting_manual_boxes`: ボックスごとに1行。sample_token、トラックID（`manual_track_id`）、ラベル、ボックス（そのsampleの基準ego座標の`center_ego` / `size_wlh` / `yaw_ego`）、手修正フラグ（`manually_modified`。Rerun Track Smootherで補正しない印）、引き継ぎ元の`box_fittings`の行、および寸法補正・結合・Track Smootherに使う値（センサー原点、BEV凸包、点数、LiDAR点を含むか）を持つ
+    - `box_fitting_manual_boxes`: ボックスごとに1行。所属するsample（`box_fitting_manual_samples`の行）、トラックID（`manual_track_id`）、ラベル、ボックス（そのsampleの基準ego座標の`center_ego` / `size_wlh` / `yaw_ego`）、手修正フラグ（`manually_modified`。Rerun Track Smootherで補正しない印）、引き継ぎ元の`box_fittings`の行、および寸法補正・結合・Track Smootherに使う値（センサー原点、BEV凸包、点数、LiDARの実点数、LiDAR点を含むか）を持つ
     - 点群・凸包の表示は、`source_params_id`のrunの保存値を読む。manualが参照しているrunは、runの保持上限による自動削除の対象から外す。「削除」ボタンで消す場合は「manual編集の点群表示に使われています」という警告をボタンの上に表示する（消した後もmanualのボックスは残る）
 - 「保存済みの推論結果」エクスパンダーには、manual編集レコードがあればrunに加えてラジオボタンの選択肢に含め、デフォルトの選択肢とする。選択に応じ、以下のようにmanual編集モードに入れるようにする（Detection2Dページと同じ規則）
     - manualのレコードを選択しているとき: 「manual編集」ボタンを設置し、これを押すと既存のmanualボックスを表示した状態でmanual編集モードに入る
@@ -497,77 +497,88 @@ manual編集モードは、以下のようなUIとする
     - Select Sampleスライダ: ここで指定したサンプルを表示・編集対象とする。`box_fitting_manual_samples`にレコードがあるSampleを選択可能な対象とする
     - Delete Scene Boxesボタン: クリックすると「シーン内の全てのmanualボックスを削除します。この操作は取り消しできません」と表示し、OKかCancelを選択できるダイアログを表示。OKを押したときはシーン内の`box_fitting_manual_samples`と`box_fitting_manual_boxes`テーブルのレコード、および`source='manual'`のアノテーションを全削除し、manual編集モードを抜ける（自動のrunは削除しない）
     - Exit Manual Editボタン: クリックすると通常のDepth Boxfitting画面に戻る
-- ここより下は、画面の左7/8のview_colと右1/8のopt_colに分けて以下のように表示
-    - view_col
-        - 3段に分けて以下のように表示
-            - 上段: FRONT側3カメラのカメラ画像にボックスを3Dで重ねた表示（Box on Camタブと似た表示）
-            - 中段: BEV画面上に点群とボックスを重ねて表示（Box Fittingタブと似た表示）
-            - 下段: BACK側3カメラのカメラ画像にボックスを3Dで重ねた表示（Box on Camタブと似た表示）
-        - どの段も、表示するボックスはmanualのボックス（トラックはmanual_track_id。初期値は引き継いだrunのglobal_track_id）
-        - どの段のボックスをクリックしても、Select for Mergeボタン、Edit BBoxボタン、Delete BBoxボタン、Delete Trackボタンが有効化される（カメラ画像は投影したボックスの多角形で、BEVは矩形でクリック位置を判定する）。選択中のボックスとSelect for Mergeで選んだボックスは、それぞれ見分けられるよう強調表示する
+- ここより下は、画面の左1/4のleft_view_col、中央1/2のcenter_view_col、右1/4のright_view_colに分けて以下のように表示
+    - ボックスに対するアクション
+        - 表示するボックスはmanualのボックス（トラックはmanual_track_id。初期値は引き継いだrunのglobal_track_id）
+        - どのボックスをクリックしても、Select for Mergeボタン、Edit BBoxボタン、Delete BBoxボタン、Delete Trackボタンが有効化される（カメラ画像は投影したボックスの多角形で、BEVは矩形でクリック位置を判定する）。選択中のボックスとSelect for Mergeで選んだボックスは、それぞれ見分けられるよう強調表示する
         - バウンディングボックス編集モードでは、以下のようにボックス操作UIの責務を分ける
             - 回転・水平移動・幅・長さ: 中段のBEV表示のボックスのみマウス操作で変更可能（移動・回転ハンドル・辺のハンドルを持つComponents v2の部品）。マウスを離した時点で上下段のカメラ画像上の3Dボックス表示にも適用する（Apply Changeボタンは設けない。ドラッグ中はBEVのボックスだけが動く）
                 - x, y, l, w, yawはnumber_inputでも変更できるようにする。変更はすぐに上下段のカメラ画像上の3Dボックス表示にも適用（BEVでの操作とnumber_inputは双方向に同期させる）
             - 高さ・底面: ボックス底面位置/高さ変更用number_inputで変更する。変更はすぐに上下段のカメラ画像上の3Dボックス表示にも適用
             - number_inputの値は、選択中のsampleの基準ego座標（xが前方、yが左方 [m]、yawは度）とする
-    - opt_col
-        - バウンディングボックス編集モードでないとき
-            - Mark Scene Reviewedボタン: クリックするとOK/Cancelの確認ダイアログを表示し、OKを押すとシーン内の全Sampleの`box_fitting_manual_samples`レコードのうち、statusが"auto-annotated"のものを"reviewed"にする（"approved"のレコードは変更しない）。対象が0件のとき、およびバウンディングボックス編集モード中は無効化する
-            - Mark Reviewedボタン: クリックすると、`box_fitting_manual_samples`テーブルの選択中のSampleのレコードのstatusを"reviewed"にする。statusが"reviewed"のときは「Unmark Reviewed」ボタンに切り替わり、クリックするとstatusを"auto-annotated"に戻す。"reviewed"のSampleでボックスを編集・追加・削除してもstatusは"reviewed"のまま変えない（Select Sampleスライダの上に、選択中のSampleのstatusを表示する）
-            - Instance Colorラジオボタン
-                - Label
-                - Global Track
-            - Instance Textラジオボタン
-                - Label
-                - Global Track
-            - Select for Mergeボタン: 普段は無効化されているが、view_colでボックスを選択している間は有効化される
-                - 押すとview_colで選択中のボックスをマージ対象としてフラグを立てる
-                - フラグが立っている間はSelect for Mergeボタンを無効化
-                - フラグが立っている間に他のボックスをview_colで選択するとMerge with Selectedボタンが有効化される
-                - Cancel Mergeボタンをクリックするとこのフラグは解除され、Select for Mergeボタンを有効化
-            - Merge with Selectedボタン: 普段は無効化されているが、Select for Mergeフラグが立って他のボックスが選択されている間は有効化される
-                - クリックすると現在選択中のボックスのトラックと、Select for Mergeフラグを立てたボックスのトラックを結合対象として、以下の順で結合処理を走らせる（Box-Orient Based Merge後の新ボックス作成 → マージ後トラックの高さ/幅/長さ補正と基本的には同じ。Min Frames for Size Correctionの条件も同様に適用）
-                    - 同じサンプルに両方のトラックのボックスがある場合は、以下を新たなボックスとする（片方のトラックにしかボックスが無いサンプルは、そのボックスをそのまま使う）
-                        - yaw: マージ前の点群数で重み付けした平均yaw（180度違う向きは同じとみなして揃える）
-                        - XY: 両方の凸包をまとめ、そのyawの軸で囲む矩形
-                        - z: 下面は低い方、上面は高い方
-                        - ラベルは点数が多い方を採用
-                    - 結合後のトラックIDは、Select for Mergeで選んだボックスのトラックのものとする
-                    - マージ後トラックに所属する全てのフレームを考慮し、以下の順番でBox-Orient Based Merge後の高さ補正 → 見えている面の判定 → 幅補正 → 長さ補正と同様の処理を実施
-                        - ラベルごとに指定した`settings.BOX_HEIGHT_CORRECTIONS`辞書に基づき、全フレームを考慮した高さ補正を実施
-                        - 長さ方向（向きyawの軸）と幅方向（それに直交する軸）それぞれの面が見えているかを判定
-                        - ラベルごとに指定した`settings.BOX_WIDTH_CORRECTIONS`辞書に基づき、全フレームを考慮した幅補正を実施
-                        - ラベルごとに指定した`settings.BOX_LENGTH_CORRECTIONS`辞書に基づき、全フレームを考慮した長さ補正を実施
-            - Cancel Mergeボタン: 普段は無効化されているが、Select for Mergeフラグが立って他のボックスが選択されている間は有効化される。押すとSelect for Mergeフラグがキャンセルされる
-            - Edit BBoxボタン
-                - バウンディングボックス選択時のみ有効化される。クリックすると選択中のバウンディングボックス編集モードに入る
-            - Delete BBoxボタン: バウンディングボックス選択時のみ有効化される。クリックするとDelete/Cancelの警告ダイアログを表示し、Deleteを押すと選択中のバウンディングボックス（選択中のSampleの1つ）をDBからDeleteする
-            - Delete Trackボタン: バウンディングボックス選択時のみ有効化される。クリックするとDelete/Cancelの警告ダイアログ（削除するボックス数を表示）を表示し、Deleteを押すと選択中のボックスのトラックの全Sampleのボックスをまとめて DB からDeleteする
-            - Add BBoxボタン: クリックすると、Labelラジオボタンのラベルのバウンディングボックスを新しいトラックとして挿入し、その編集モードに入る。挿入後の操作UIはEdit BBoxのときと同じ。既存トラックの欠けたSampleを埋めたい場合は、挿入後にMerge with Selectedで既存トラックとつなぐ
-                - 位置: 自車前方`settings.MANUAL_BOX3D_ADD_FORWARD_M`（10m）、yawは0度（自車と同じ向き）
-                - 底面: 選択中のSampleの他のボックスの底面高さの中央値（ボックスが無ければ`settings.MANUAL_BOX3D_ADD_BOTTOM_Z`）
-                - サイズ: ラベルの`settings.DEFAULT_BOX_SIZES`を使用
-            - Labelラジオボタン: Add BBoxのラベル指定用（ラベルの選択肢はconfigの全ラベル）
-            - Rerun Track Smoother: 現在のボックスに対してTrack Smoother以降の処理（初回平滑化、静止判定、静止判定結果に応じたトラックの補正と結合、結合したトラックの高さ補正・幅補正・長さ補正）を実施。
-                - 手修正したボックスには固定フラグをつけておき、補正対象としない。未修正のボックスのみを補正対象とする
-                - パラメータはベースとした推論結果のものを引き継いでそのまま使用
-                - 処理は推論サーバーの`track_smoother.py`・`box_size.py`を使うため、manualのボックスを渡して結果を返す同期APIを推論サーバーに追加する（Filter ParamsのApplyで使う`/refilter`と同じ方式）。結果のボックスとトラックIDでmanualのボックスを更新する
-            - ラベル色の凡例
-        - バウンディングボックス編集モードのとき
-            - Labelラジオボタン: 編集中のボックスのラベルを変更する（Save BBoxで、同じトラックの全Sampleのボックスのラベルも変更する）
-            - xy変更用number_input
-            - lw変更用number_input
-            - yaw変更用number_input
-            - ボックス底面位置変更用number_input
-            - ボックス高さ変更用number_input
-            - Save BBoxボタン: クリックすると、以下の処理を適用してから変更があったボックスをDB上でUpdate
-                - 以下フローで、サイズ変更を同一トラックの他フレームのボックスにも適用（Box-Orient Based Merge後の見えている高さ補正 → 面の判定 → 幅補正 → 長さ補正と近いが、ラベルごとの手法変更は適用せず、manual編集したボックスサイズが全てのフレームに適用されるようにする
-                    - 高さ補正: manual編集したボックスサイズをそのまま適用
-                    - 長さ方向（向きyawの軸）と幅方向（それに直交する軸）それぞれの面が見えているかを判定
-                    - 幅補正: 幅方向の面（車両の場合両側面のうちセンサに近い方）が見えている場合、その面を固定して反対側の面の位置を動かす。見えていない場合は両側面の中心を固定して対称に両面を動かす
-                    - 長さ補正: 長さ方向の面（車両の場合前面または後面のうちセンサに近い方）が見えている場合、その面を固定して反対側の面の位置を動かす。見えていない場合は前面と後面の中心を固定して対称に両面を動かす
-                - 回転、移動は他のフレームのボックスには適用しない
-            - Cancel Editボタン
+    - left_view_col
+        - 3段に分けて以下のように表示
+            - 上段: 以下のボックス編集用ウィジェットを設置
+                - xy変更用number_input
+                - lw変更用number_input
+                - yaw変更用number_input
+                - ボックス底面位置変更用number_input
+                - ボックス高さ変更用number_input
+            - 中段: CAM_BACKのカメラ画像にボックスを3Dで重ねた表示
+            - 下段: 現状何も表示しない
+    - center_view_col
+        - 3段に分けて以下のように表示
+            - 上段: 左右に分けて、左側にはCAM_BACK_LEFT、右側にはCAM_FRONT_LEFTのカメラ画像にボックスを3Dで重ねた表示
+            - 中段: BEV画面上に点群とボックスを重ねて表示（Box Fittingタブと似た表示）
+            - 下段: 左右に分けて、左側にはCAM_BACK_RIGHT、右側にはCAM_FRONT_RIGHTのカメラ画像にボックスを3Dで重ねた表示
+    - right_view_col
+        - 3段に分けて以下のように表示
+            - 上段: 以下のボタンを設置
+                - Mark Scene Reviewedボタン: クリックするとOK/Cancelの確認ダイアログを表示し、OKを押すとシーン内の全Sampleの`box_fitting_manual_samples`レコードのうち、statusが"auto-annotated"のものを"reviewed"にする（"approved"のレコードは変更しない）。対象が0件のとき、およびバウンディングボックス編集モード中は無効化する
+                - Mark Reviewedボタン: クリックすると、`box_fitting_manual_samples`テーブルの選択中のSampleのレコードのstatusを"reviewed"にする。statusが"reviewed"のときは「Unmark Reviewed」ボタンに切り替わり、クリックするとstatusを"auto-annotated"に戻す。"reviewed"のSampleでボックスを編集・追加・削除してもstatusは"reviewed"のまま変えない（Select Sampleスライダの上に、選択中のSampleのstatusを表示する）
+                - バウンディングボックス編集モードでないとき、以下を表示
+                    - Edit BBoxボタン
+                        - バウンディングボックス選択時のみ有効化される。クリックすると選択中のバウンディングボックス編集モードに入る
+                    - Delete BBoxボタン: バウンディングボックス選択時のみ有効化される。クリックするとDelete/Cancelの警告ダイアログを表示し、Deleteを押すと選択中のバウンディングボックス（選択中のSampleの1つ）をDBからDeleteする
+                    - Add BBoxボタン: クリックすると、Labelプルダウンのラベルのバウンディングボックスを新しいトラックとして挿入し、その編集モードに入る。挿入後の操作UIはEdit BBoxのときと同じ。既存トラックの欠けたSampleを埋めたい場合は、挿入後にMerge with Selectedで既存トラックとつなぐ
+                        - 位置: 自車前方`settings.MANUAL_BOX3D_ADD_FORWARD_M`（10m）、yawは0度（自車と同じ向き）
+                        - 底面: 選択中のSampleの他のボックスの底面高さの中央値（ボックスが無ければ`settings.MANUAL_BOX3D_ADD_BOTTOM_Z`）
+                        - サイズ: ラベルの`settings.DEFAULT_BOX_SIZES`を使用
+                    - Labelプルダウン: Add BBoxのラベル指定用（ラベルの選択肢はconfigの全ラベル）
+                - バウンディングボックス編集モードのとき、以下を表示
+                    - Save BBoxボタン: クリックすると、以下の処理を適用してから変更があったボックスをDB上でUpdate
+                        - 以下フローで、サイズ変更を同一トラックの他フレームのボックスにも適用（Box-Orient Based Merge後の見えている高さ補正 → 面の判定 → 幅補正 → 長さ補正と近いが、ラベルごとの手法変更は適用せず、manual編集したボックスサイズが全てのフレームに適用されるようにする
+                            - 高さ補正: manual編集したボックスサイズをそのまま適用
+                            - 長さ方向（向きyawの軸）と幅方向（それに直交する軸）それぞれの面が見えているかを判定
+                            - 幅補正: 幅方向の面（車両の場合両側面のうちセンサに近い方）が見えている場合、その面を固定して反対側の面の位置を動かす。見えていない場合は両側面の中心を固定して対称に両面を動かす
+                            - 長さ補正: 長さ方向の面（車両の場合前面または後面のうちセンサに近い方）が見えている場合、その面を固定して反対側の面の位置を動かす。見えていない場合は前面と後面の中心を固定して対称に両面を動かす
+                        - 回転、移動は他のフレームのボックスには適用しない
+                    - Cancel Editボタン
+                    - Labelプルダウン: 編集中のボックスのラベルを変更する（Save BBoxで、同じトラックの全Sampleのボックスのラベルも変更する）
+            - 中段: CAM_FRONTのカメラ画像にボックスを3Dで重ねた表示
+            - 下段: バウンディングボックス編集モードでないとき、以下を表示（バウンディングボックス編集モードのときは表示不要）
+                - Select for Mergeボタン: 普段は無効化されているが、view_colでボックスを選択している間は有効化される
+                    - 押すとview_colで選択中のボックスをマージ対象としてフラグを立てる
+                    - フラグが立っている間はSelect for Mergeボタンを無効化
+                    - フラグが立っている間に他のボックスをview_colで選択するとMerge with Selectedボタンが有効化される
+                    - Cancel Mergeボタンをクリックするとこのフラグは解除され、Select for Mergeボタンを有効化
+                - Merge with Selectedボタン: 普段は無効化されているが、Select for Mergeフラグが立って他のボックスが選択されている間は有効化される
+                    - クリックすると現在選択中のボックスのトラックと、Select for Mergeフラグを立てたボックスのトラックを結合対象として、以下の順で結合処理を走らせる（Box-Orient Based Merge後の新ボックス作成 → マージ後トラックの高さ/幅/長さ補正と基本的には同じ。Min Frames for Size Correctionの条件も同様に適用）
+                        - 同じサンプルに両方のトラックのボックスがある場合は、以下を新たなボックスとする（片方のトラックにしかボックスが無いサンプルは、そのボックスをそのまま使う）
+                            - yaw: マージ前の点群数で重み付けした平均yaw（180度違う向きは同じとみなして揃える）
+                            - XY: 両方の凸包をまとめ、そのyawの軸で囲む矩形
+                            - z: 下面は低い方、上面は高い方
+                            - ラベルは点数が多い方を採用
+                        - 結合後のトラックIDは、Select for Mergeで選んだボックスのトラックのものとする
+                        - マージ後トラックに所属する全てのフレームを考慮し、以下の順番でBox-Orient Based Merge後の高さ補正 → 見えている面の判定 → 幅補正 → 長さ補正と同様の処理を実施
+                            - ラベルごとに指定した`settings.BOX_HEIGHT_CORRECTIONS`辞書に基づき、全フレームを考慮した高さ補正を実施
+                            - 長さ方向（向きyawの軸）と幅方向（それに直交する軸）それぞれの面が見えているかを判定
+                            - ラベルごとに指定した`settings.BOX_WIDTH_CORRECTIONS`辞書に基づき、全フレームを考慮した幅補正を実施
+                            - ラベルごとに指定した`settings.BOX_LENGTH_CORRECTIONS`辞書に基づき、全フレームを考慮した長さ補正を実施
+                - Cancel Mergeボタン: 普段は無効化されているが、Select for Mergeフラグが立って他のボックスが選択されている間は有効化される。押すとSelect for Mergeフラグがキャンセルされる
+                - Delete Trackボタン: バウンディングボックス選択時のみ有効化される。クリックするとDelete/Cancelの警告ダイアログ（削除するボックス数を表示）を表示し、Deleteを押すと選択中のボックスのトラックの全Sampleのボックスをまとめて DB からDeleteする
+                - Instance Colorラジオボタン
+                    - Label
+                    - Global Track
+                - Instance Textラジオボタン
+                    - Label
+                    - Global Track
+                - Rerun Track Smoother: 現在のボックスに対してTrack Smoother以降の処理（初回平滑化、静止判定、静止判定結果に応じたトラックの補正と結合、結合したトラックの高さ補正・幅補正・長さ補正）を実施。
+                    - 手修正したボックスには固定フラグをつけておき、補正対象としない。未修正のボックスのみを補正対象とする
+                    - 手修正のボックスを含むトラック（結合後のトラックも含む）は、高さ・幅・長さ補正をラベルごとの方式（`settings.BOX_HEIGHT_CORRECTIONS`等）で求めず、手修正したボックスの寸法に揃える（Save BBoxで同じトラックの他フレームへ当て直した寸法が、補正で上書きされないようにするため。当て直し方はSave BBoxと同じく、高さは底面を固定し、幅・長さは見えている面を固定する）。手修正のボックスが複数あって寸法が異なる場合は、最後に手修正したボックスの寸法を使う
+                    - パラメータはベースとした推論結果のものを引き継いでそのまま使用
+                    - 処理は推論サーバーの`track_smoother.py`・`box_size.py`を使うため、manualのボックスを渡して結果を返す同期APIを推論サーバーに追加する（Filter ParamsのApplyで使う`/refilter`と同じ方式）。結果のボックスとトラックIDでmanualのボックスを更新する
+                - ラベル色の凡例
 
 ### 5_Export.py
 - 自動生成した3Dアノテーション（またはGT）を、nuScenes devkitが読めるJSONテーブル群として出力する画面。実装は`app/services/nuscenes_export_service.py`（テーブルの組み立て）と`app/repositories/nuscenes_export.py`（対象行の取り出し）

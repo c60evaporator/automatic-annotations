@@ -1,0 +1,459 @@
+"""manual 編集した 3D ボックスの作成・編集と、source='manual' のアノテーション化.
+
+manual は推論 run とは独立に、シーンに 1 つだけ持つ（sample 単位で status を持つ）。
+run から作るときは、run の最終ボックス（is_primary かつ status='fitted' の行）を
+global_track_id をトラック ID として引き継ぐ。点群・凸包は引き継ぎ元の run の
+保存値を表示に使い、寸法補正・結合・Track Smoother に要る値だけをボックスへ複製する。
+
+manual のボックスを DB で変更したら、必ず materialize() でそのシーンの
+source='manual' のアノテーションを作り直す（Export が読むのはそちら）。
+"""
+from __future__ import annotations
+
+import uuid
+from collections import Counter, defaultdict
+from typing import Any
+
+import numpy as np
+from sqlalchemy import select
+
+from app.core.config import get_settings
+from app.core.logging import get_logger
+from app.db.session import read_only_session, session_scope
+from app.models.ann_intermediate import (
+    BOXFIT_STATUS_FITTED,
+    BOXFIT_STATUS_MERGED,
+    MANUAL_STATUS_AUTO_ANNOTATED,
+    MANUAL_STATUS_REVIEWED,
+    MANUAL_STATUSES,
+    RUN_STATUS_SUCCEEDED,
+)
+from app.models.annotation import SOURCE_MANUAL, Category, Instance, SampleAnnotation
+from app.repositories.depth_boxfitting import DepthBoxFittingRepository
+from app.repositories.depth_boxfitting_manual import DepthBoxFittingManualRepository
+from app.repositories.scene import SceneRepository
+from app.repositories.sensor import SensorRepository
+from app.services.depth_boxfitting_service import _update_instance_chains
+from app.services.geometry.detection import convex_hull_2d
+from app.services.geometry.pointcloud import transform_ego_to_global
+from app.services.geometry.transform import (
+    normalize_quaternion,
+    quaternion_multiply,
+    yaw_to_quaternion,
+)
+from app.services.label_service import label_to_nusc_category
+from common.box_size import apply_height, apply_width_length
+from common.transform3d import ego_to_ego
+
+logger = get_logger(__name__)
+
+# 寸法が変わったとみなす差 [m]（number_input の丸めで動いたことにしない）
+_SIZE_EPS = 1e-3
+
+# 代表行と同じボックスにまとめられたメンバー行の状態
+_MEMBER_STATUSES = (BOXFIT_STATUS_FITTED, BOXFIT_STATUS_MERGED)
+
+
+# ── 基準 ego 姿勢 ─────────────────────────────────────────────────────────────
+
+def _reference_ego_poses(frames: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """sample ごとの基準 ego 姿勢（ボックスの座標系）.
+
+    基準センサーが無い sample は、その sample の最初のフレームの姿勢へ落とす。
+    """
+    channel = get_settings().EGO_REFERENCE_CHANNEL
+    poses: dict[str, dict[str, Any]] = {}
+    for f in frames:
+        if f["channel"] == channel and f.get("ego_pose"):
+            poses[f["sample_token"]] = f["ego_pose"]
+    for f in frames:
+        if f.get("ego_pose"):
+            poses.setdefault(f["sample_token"], f["ego_pose"])
+    return poses
+
+
+# ── run からの作成 ────────────────────────────────────────────────────────────
+
+def _member_key(fit: dict[str, Any], channel: str) -> str:
+    """同じ最終ボックスにまとめられた行を束ねる鍵（ボックスの結合後のトラック）."""
+    return str(fit.get("box_merged_track_id") or fit.get("global_track_id")
+               or f"{channel}:{fit['track_id']}")
+
+
+def _used_points(fit: dict[str, Any]) -> int:
+    """当てはめに使った点数（深度点群を使わなかった行は LiDAR だけ）."""
+    lidar = int(fit.get("num_points_lidar_kept") or 0)
+    depth = int(fit.get("num_points_depth_kept") or 0) if fit.get("depth_used", True) else 0
+    return lidar + depth
+
+
+def _run_boxes_by_sample(
+    session, dataset_id: str, scene_token: str, params_id: str
+) -> dict[str, list[dict[str, Any]]]:
+    """run の最終ボックスを、シーンの全 sample（ボックス 0 個は空リスト）で返す."""
+    depth_repo = DepthBoxFittingRepository(session)
+    run = depth_repo.get_run(params_id)
+    if run is None:
+        raise ValueError(f"Box Fitting run が見つかりません: {params_id}")
+    if run["status"] != RUN_STATUS_SUCCEEDED:
+        raise ValueError(f"成功していない run からは取り込めません: {params_id}")
+    if run["scene_token"] != scene_token or run["dataset_id"] != dataset_id:
+        raise ValueError("別シーンの run です")
+
+    samples = SceneRepository(session).list_samples(scene_token)
+    frames = SensorRepository(session).list_frames_by_scene(scene_token, keyframe_only=True)
+    frame_of = {f["token"]: f for f in frames}
+    reference_poses = _reference_ego_poses(frames)
+
+    rows: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for token, items in depth_repo.list_box_fittings_by_run(
+        params_id, include_hull=True
+    ).items():
+        frame = frame_of.get(token)
+        if frame is None:
+            continue
+        rows.extend((frame, fit) for fit in items)
+
+    members: dict[tuple[str, str], list[tuple[dict, dict]]] = defaultdict(list)
+    for frame, fit in rows:
+        if fit["status"] in _MEMBER_STATUSES:
+            members[(frame["sample_token"], _member_key(fit, frame["channel"]))].append(
+                (frame, fit))
+
+    boxes: dict[str, list[dict[str, Any]]] = {s["token"]: [] for s in samples}
+    track_count: Counter = Counter()
+    for frame, fit in sorted(rows, key=lambda r: (r[0]["sample_timestamp"], r[1]["id"])):
+        if not (fit["is_primary"] and fit["status"] == BOXFIT_STATUS_FITTED
+                and fit.get("center_ego") and fit.get("size_wlh")):
+            continue
+        sample_token = frame["sample_token"]
+        group = members.get((sample_token, _member_key(fit, frame["channel"]))) \
+            or [(frame, fit)]
+
+        # 点数が最も多いカメラの位置を、基準 ego 座標でのセンサー原点にする
+        best_frame, _ = max(group, key=lambda m: _used_points(m[1]))
+        origin = ego_to_ego(
+            np.asarray([best_frame["calibrated_sensor"]["translation"][:3]], dtype=np.float64),
+            best_frame.get("ego_pose"), reference_poses.get(sample_token),
+        )[0]
+
+        hull_points = [p for _, m in group for p in ((m.get("hull_xy") or {}).get("points") or [])]
+        hull = convex_hull_2d(np.asarray(hull_points, dtype=np.float64)).tolist() \
+            if hull_points else None
+
+        track_id = str(fit.get("global_track_id") or _member_key(fit, frame["channel"]))
+        # 同じ sample に同じトラックが 2 つあると編集の前提が崩れるので、別トラックにする
+        track_count[(sample_token, track_id)] += 1
+        if track_count[(sample_token, track_id)] > 1:
+            track_id = f"{track_id}#{track_count[(sample_token, track_id)]}"
+
+        boxes.setdefault(sample_token, []).append({
+            "manual_track_id": track_id,
+            "label": fit["label"],
+            "center_ego": [float(v) for v in fit["center_ego"]],
+            "size_wlh": [float(v) for v in fit["size_wlh"]],
+            "yaw_ego": float(fit.get("yaw_ego") or 0.0),
+            "source_box_fitting_id": fit["id"],
+            "sensor_origin_xy": [float(origin[0]), float(origin[1])],
+            "hull_xy": {"points": hull} if hull else None,
+            "num_points": sum(_used_points(m) for _, m in group),
+            "num_points_lidar": sum(int(m.get("num_points_lidar") or 0) for _, m in group),
+            "has_lidar": any(int(m.get("num_points_lidar_kept") or 0) > 0 for _, m in group),
+        })
+    return boxes
+
+
+def create_from_run(dataset_id: str, scene_token: str, params_id: str) -> tuple[int, int]:
+    """run の最終ボックスから manual を作る（manual が無いシーンでのみ）.
+
+    Returns:
+        (作成した sample 数, 作成したボックス数)
+    """
+    with session_scope() as session:
+        repo = DepthBoxFittingManualRepository(session)
+        if repo.list_samples(dataset_id, scene_token):
+            raise ValueError("このシーンには既に manual があります")
+        boxes_by_sample = _run_boxes_by_sample(session, dataset_id, scene_token, params_id)
+        counts = repo.create_samples(
+            dataset_id, scene_token, boxes_by_sample, source_params_id=params_id
+        )
+        n_ann = _materialize(session, dataset_id, scene_token)
+    logger.info("created boxfitting manual from run %s: %d samples, %d boxes, %d annotations",
+                params_id, *counts, n_ann)
+    return counts
+
+
+# ── 参照 ──────────────────────────────────────────────────────────────────────
+
+def list_samples(dataset_id: str, scene_token: str) -> list[dict[str, Any]]:
+    with read_only_session() as session:
+        return DepthBoxFittingManualRepository(session).list_samples(dataset_id, scene_token)
+
+
+def has_manual(dataset_id: str, scene_token: str) -> bool:
+    return bool(list_samples(dataset_id, scene_token))
+
+
+def summarize(dataset_id: str, scene_token: str) -> dict[str, Any]:
+    """シーンの manual の件数（UI の一覧表示用）."""
+    samples = list_samples(dataset_id, scene_token)
+    by_status = {s: 0 for s in MANUAL_STATUSES}
+    for s in samples:
+        by_status[s["status"]] = by_status.get(s["status"], 0) + 1
+    return {
+        "nbr_samples": len(samples),
+        "nbr_boxes": sum(s["nbr_boxes"] for s in samples),
+        "by_status": by_status,
+        "source_params_ids": sorted({s["source_params_id"] for s in samples
+                                     if s["source_params_id"]}),
+        "updated_at": max((s["updated_at"] for s in samples), default=None),
+    }
+
+
+def load_boxes(
+    dataset_id: str, scene_token: str, *, sample_tokens: list[str] | None = None
+) -> dict[str, list[dict[str, Any]]]:
+    """manual ボックスを {sample_token: [box, ...]} で返す（0 個の sample も含む）."""
+    with read_only_session() as session:
+        return DepthBoxFittingManualRepository(session).list_boxes(
+            dataset_id, scene_token, sample_tokens=sample_tokens
+        )
+
+
+# ── 削除・確認状態 ────────────────────────────────────────────────────────────
+
+def delete_scene(dataset_id: str, scene_token: str) -> int:
+    """シーンの manual と source='manual' のアノテーションを削除する（run は残す）."""
+    with session_scope() as session:
+        repo = DepthBoxFittingManualRepository(session)
+        n = repo.delete_scene(dataset_id, scene_token)
+        repo.delete_manual_annotations(scene_token)
+    logger.info("deleted boxfitting manual of scene %s: %d samples", scene_token, n)
+    return n
+
+
+def set_sample_status(sample_token: str, status: str) -> None:
+    """sample の確認状態を変える（Mark / Unmark Reviewed）."""
+    if status not in MANUAL_STATUSES:
+        raise ValueError(f"不明な status: {status}")
+    with session_scope() as session:
+        repo = DepthBoxFittingManualRepository(session)
+        sample = repo.get_sample(sample_token)
+        if sample is None:
+            raise ValueError(f"manual sample がありません: {sample_token}")
+        repo.set_sample_status(sample["id"], status)
+
+
+def mark_scene_reviewed(dataset_id: str, scene_token: str) -> int:
+    """auto-annotated の sample をまとめて reviewed にする（approved は触らない）."""
+    with session_scope() as session:
+        n = DepthBoxFittingManualRepository(session).promote_scene(
+            dataset_id, scene_token,
+            from_status=MANUAL_STATUS_AUTO_ANNOTATED, to_status=MANUAL_STATUS_REVIEWED,
+        )
+    logger.info("marked %d boxfitting manual samples reviewed", n)
+    return n
+
+
+# ── ボックスの編集 ────────────────────────────────────────────────────────────
+
+def default_box(label: str, sample_boxes: list[dict[str, Any]]) -> dict[str, Any]:
+    """Add BBox で挿入するボックス（基準 ego 座標）.
+
+    自車前方 MANUAL_BOX3D_ADD_FORWARD_M、yaw 0、大きさはラベルの DEFAULT_BOX_SIZES。
+    底面は同じ sample の他のボックスの底面の中央値（無ければ MANUAL_BOX3D_ADD_BOTTOM_Z）。
+    """
+    settings = get_settings()
+    length, width, height = settings.DEFAULT_BOX_SIZES.get(
+        label, settings.MANUAL_BOX_FALLBACK_SIZE)
+    bottoms = [float(b["center_ego"][2]) - float(b["size_wlh"][2]) / 2.0
+               for b in sample_boxes if b.get("center_ego") and b.get("size_wlh")]
+    bottom = float(np.median(bottoms)) if bottoms else settings.MANUAL_BOX3D_ADD_BOTTOM_Z
+    return {
+        "label": label,
+        "center_ego": [settings.MANUAL_BOX3D_ADD_FORWARD_M, 0.0, bottom + height / 2.0],
+        "size_wlh": [float(width), float(length), float(height)],
+        "yaw_ego": 0.0,
+    }
+
+
+def _resize_like(box: dict[str, Any], size_wlh: list[float]) -> dict[str, Any]:
+    """同じトラックの別フレームの箱へ、編集した寸法を当てる.
+
+    高さは底面を固定し、幅・長さはセンサーから見えている面を固定して反対側を動かす
+    （見えていなければ中心を固定して対称に。Box Fitting の寸法補正と同じ規則）。
+    回転・移動は伝えない。
+    """
+    row = {"center_ego": list(box["center_ego"]), "size_wlh": list(box["size_wlh"]),
+           "yaw_ego": float(box.get("yaw_ego") or 0.0)}
+    apply_height(row, float(size_wlh[2]))
+    # センサー原点が無い箱（Add BBox で足したもの）は中心固定にする
+    origin = box.get("sensor_origin_xy") or row["center_ego"][:2]
+    apply_width_length(
+        row, {"width": float(size_wlh[0]), "length": float(size_wlh[1])}, tuple(origin))
+    return {"center_ego": row["center_ego"], "size_wlh": row["size_wlh"]}
+
+
+def save_box(
+    dataset_id: str,
+    scene_token: str,
+    sample_token: str,
+    box_id: str | None,
+    geometry: dict[str, Any],
+    label: str,
+) -> dict[str, Any]:
+    """編集したボックスを保存する（box_id が None なら新しいトラックとして作る）.
+
+    既存のボックスでは、寸法を変えたら同じトラックの他の sample の箱にも当て直し、
+    ラベルを変えたらトラック全体のラベルを揃える。保存した箱には手修正フラグを立てる。
+
+    Returns:
+        ``{"box_id", "num_resized", "num_relabeled"}``
+    """
+    values = {
+        "center_ego": [round(float(v), 3) for v in geometry["center_ego"]],
+        "size_wlh": [round(float(v), 3) for v in geometry["size_wlh"]],
+        "yaw_ego": float(geometry["yaw_ego"]),
+        "label": label,
+        "manually_modified": True,
+    }
+    if min(values["size_wlh"]) <= 0:
+        raise ValueError("ボックスの大きさは正の値にしてください")
+    num_resized = num_relabeled = 0
+    with session_scope() as session:
+        repo = DepthBoxFittingManualRepository(session)
+        if box_id is None:
+            msample = repo.get_sample(sample_token)
+            if msample is None or msample["scene_token"] != scene_token:
+                raise ValueError(f"manual sample がありません: {sample_token}")
+            values["manual_track_id"] = f"manual-{uuid.uuid4().hex[:8]}"
+            box_id = repo.create_box(dataset_id, msample["id"], values)
+        else:
+            old = repo.get_box(box_id)
+            if old is None:
+                raise ValueError("ボックスが見つかりません（削除された可能性があります）")
+            repo.update_box(box_id, values)
+            size_changed = any(abs(float(a) - float(b)) > _SIZE_EPS
+                               for a, b in zip(old["size_wlh"], values["size_wlh"]))
+            label_changed = old["label"] != label
+            if size_changed or label_changed:
+                for other in repo.list_track_boxes(
+                        dataset_id, scene_token, old["manual_track_id"]):
+                    if other["id"] == box_id:
+                        continue
+                    update: dict[str, Any] = {}
+                    if size_changed:
+                        update |= _resize_like(other, values["size_wlh"])
+                        num_resized += 1
+                    if label_changed and other["label"] != label:
+                        update["label"] = label
+                        num_relabeled += 1
+                    if update:
+                        repo.update_box(other["id"], update)
+        _materialize(session, dataset_id, scene_token)
+    logger.info("saved boxfitting manual box %s (resized %d, relabeled %d)",
+                box_id, num_resized, num_relabeled)
+    return {"box_id": box_id, "num_resized": num_resized, "num_relabeled": num_relabeled}
+
+
+def count_track_boxes(dataset_id: str, scene_token: str, manual_track_id: str) -> int:
+    with read_only_session() as session:
+        return len(DepthBoxFittingManualRepository(session).list_track_boxes(
+            dataset_id, scene_token, manual_track_id))
+
+
+def delete_box(dataset_id: str, scene_token: str, box_id: str) -> int:
+    """ボックスを 1 つ削除する（sample 行は残す）."""
+    with session_scope() as session:
+        n = DepthBoxFittingManualRepository(session).delete_boxes([box_id])
+        _materialize(session, dataset_id, scene_token)
+    return n
+
+
+def delete_track(dataset_id: str, scene_token: str, manual_track_id: str) -> int:
+    """トラックの全 sample のボックスを削除する. 削除数を返す."""
+    with session_scope() as session:
+        repo = DepthBoxFittingManualRepository(session)
+        ids = [b["id"] for b in repo.list_track_boxes(dataset_id, scene_token, manual_track_id)]
+        n = repo.delete_boxes(ids)
+        _materialize(session, dataset_id, scene_token)
+    logger.info("deleted boxfitting manual track %s: %d boxes", manual_track_id, n)
+    return n
+
+
+# ── source='manual' のアノテーション ─────────────────────────────────────────
+
+def materialize(dataset_id: str, scene_token: str) -> int:
+    """シーンの source='manual' のアノテーションを manual ボックスから作り直す."""
+    with session_scope() as session:
+        return _materialize(session, dataset_id, scene_token)
+
+
+def _materialize(session, dataset_id: str, scene_token: str) -> int:
+    """作り直しの本体（呼び出し側のトランザクション内で行う）. 作成数を返す.
+
+    manual_track_id ごとに Instance を 1 つ作り、prev/next チェーンを張る。
+    ボックスは sample の基準 ego 座標なので、基準 ego 姿勢で global へ移す。
+    """
+    repo = DepthBoxFittingManualRepository(session)
+    repo.delete_manual_annotations(scene_token)
+    boxes_by_sample = repo.list_boxes(dataset_id, scene_token)
+    if not any(boxes_by_sample.values()):
+        return 0
+
+    samples = SceneRepository(session).list_samples(scene_token)
+    order = {s["token"]: s["sample_idx"] for s in samples}
+    frames = SensorRepository(session).list_frames_by_scene(scene_token, keyframe_only=True)
+    reference_poses = _reference_ego_poses(frames)
+    categories = {
+        name: token for token, name in session.execute(
+            select(Category.token, Category.name).where(Category.dataset_id == dataset_id)
+        )
+    }
+
+    tracks: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for boxes in boxes_by_sample.values():
+        for box in boxes:
+            tracks[box["manual_track_id"]].append(box)
+
+    instance_tokens: list[str] = []
+    created = 0
+    for track_id, boxes in tracks.items():
+        # トラック内のラベルは揃える前提だが、ずれていれば多数決にする
+        label = Counter(b["label"] for b in boxes).most_common(1)[0][0]
+        category_token = categories.get(label_to_nusc_category(label) or "")
+        if category_token is None:
+            logger.warning("category not found for label %r; manual track %s skipped",
+                           label, track_id)
+            continue
+        instance_token = str(uuid.uuid4())
+        session.add(Instance(
+            token=instance_token, dataset_id=dataset_id,
+            category_token=category_token, nbr_annotations=0, source=SOURCE_MANUAL,
+        ))
+        instance_tokens.append(instance_token)
+        for box in sorted(boxes, key=lambda b: order.get(b["sample_token"], 0)):
+            pose = reference_poses.get(box["sample_token"])
+            if pose is None:
+                continue
+            center_global = transform_ego_to_global(
+                np.asarray(box["center_ego"], dtype=np.float64).reshape(1, 3),
+                pose["translation"], pose["rotation"],
+            )[0]
+            rotation_global = normalize_quaternion(quaternion_multiply(
+                normalize_quaternion(pose["rotation"]),
+                yaw_to_quaternion(box["yaw_ego"] or 0.0),
+            ))
+            session.add(SampleAnnotation(
+                token=str(uuid.uuid4()), dataset_id=dataset_id,
+                sample_token=box["sample_token"], instance_token=instance_token,
+                translation=center_global.tolist(), rotation=rotation_global.tolist(),
+                size=list(box["size_wlh"]),
+                num_lidar_pts=int(box.get("num_points_lidar") or 0), num_radar_pts=0,
+                source=SOURCE_MANUAL,
+                manually_modified=bool(box.get("manually_modified")),
+            ))
+            created += 1
+    session.flush()
+    _update_instance_chains(session, instance_tokens)
+    return created

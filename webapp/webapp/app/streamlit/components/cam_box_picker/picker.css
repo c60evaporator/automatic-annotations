@@ -1,0 +1,16 @@
+.cbp-root {
+  position: relative;
+  width: 100%;
+  user-select: none;
+}
+.cbp-canvas {
+  display: block;
+  border-radius: 4px;
+}
+.cbp-caption {
+  font: 13px sans-serif;
+  color: var(--st-text-color, #808495);
+  opacity: 0.75;
+  text-align: center;
+  margin-top: 2px;
+}

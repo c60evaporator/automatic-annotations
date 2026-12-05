@@ -36,6 +36,7 @@ project-root/
     │   └── estimate_track_noise.py          # Track Smoother の観測ノイズ・プロセスノイズを GT から推定
     ├── common/                              # webapp・inference の共有モジュール（両コンテナの /opt/shared/common に :ro マウント）
     │   ├── box_ops.py                       # 2D ボックスの基本演算（IoU/IoS 等）
+    │   ├── box_size.py                      # 3D ボックスの寸法補正（見えている面を固定して当て直す。Box Fitting と manual 編集で共有）
     │   ├── mask_rle.py                      # インスタンスマスクの RLE 表現
     │   ├── point_ops.py                     # 点群の間引き
     │   └── transform3d.py                   # 3D 座標変換の最小セット
@@ -70,7 +71,7 @@ project-root/
     │       │   ├── annotation.py            # Category, Attribute, Visibility, Instance, SampleAnnotation, annotation_attribute, SOURCE_* 定数
     │       │   ├── sensor.py                # Sensor, CalibratedSensor, EgoPose, SampleData
     │       │   ├── map.py                   # MapMeta
-    │       │   └── ann_intermediate.py      # 自動アノテーションの中間出力（Detection2DParams, Detection2D, Detection2DManualFrame, Detection2DManualBox, InstanceTracking2DParams, InstanceTracking2D, DepthEstimationParams, DepthEstimation, LidarPointcloud, BoxFitting3D）
+    │       │   └── ann_intermediate.py      # 自動アノテーションの中間出力（Detection2DParams, Detection2D, Detection2DManualFrame, Detection2DManualBox, InstanceTracking2DParams, InstanceTracking2D, DepthEstimationParams, DepthEstimation, LidarPointcloud, BoxFitting3D, BoxFittingManualSample, BoxFittingManualBox）
     │       ├── repositories/                # DBアクセスの抽象化（クエリの責務）。戻り値は必ず dict
     │       │   ├── dataset.py               # データセット単位のクエリ
     │       │   ├── scene.py                 # シーン単位のクエリ
@@ -78,6 +79,7 @@ project-root/
     │       │   ├── annotation.py            # アノテーション単位のクエリ
     │       │   ├── detection2d.py           # 2D検出 run と結果のクエリ
     │       │   ├── detection2d_manual.py    # manual 編集した 2D ボックス（フレーム単位）のクエリ
+    │       │   ├── depth_boxfitting_manual.py # manual 編集した 3D ボックス（sample 単位）のクエリ
     │       │   ├── instance_tracking.py     # Instance Tracking run と結果のクエリ
     │       │   ├── depth_boxfitting.py      # 深度推定＋Box Fitting run と結果のクエリ
     │       │   └── nuscenes_export.py       # エクスポート対象行の取り出し
@@ -85,6 +87,7 @@ project-root/
     │       │   ├── inference_client.py      # 推論サーバーとの通信（ジョブ投入・ポーリング・キャンセル・refilter）
     │       │   ├── detection2d_service.py   # 2D検出 run の保存と読み出し
     │       │   ├── detection2d_manual_service.py # manual 編集した 2D ボックスの作成・編集・run からの取り込み
+    │       │   ├── depth_boxfitting_manual_service.py # manual 編集した 3D ボックスの作成・編集と source='manual' のアノテーション化
     │       │   ├── instance_tracking_service.py # Instance Tracking run の保存と読み出し
     │       │   ├── depth_boxfitting_service.py  # 深度推定＋Box Fitting run の保存と読み出し（Instance/SampleAnnotation の prev/next チェーン構築を含む）
     │       │   ├── box_orientation_service.py   # ボックス向き推定ジョブの実行と結果の保存（fit_metrics）
@@ -107,6 +110,7 @@ project-root/
     │           ├── state.py                 # セッション状態管理・ページガード（require_*）
     │           ├── data_access.py           # @st.cache_data 付きのデータ取得（clear_caches）
     │           ├── det2d_manual_mode.py     # Detection2D ページの manual 編集モード（2_Detection2D.py から呼ぶ）
+    │           ├── boxfit_manual_mode.py    # Depth Boxfitting ページの manual 編集モード（4_Depth_Boxfitting.py から呼ぶ）
     │           ├── pages/
     │           │   ├── 1_Scene_Selection.py
     │           │   ├── 2_Detection2D.py
@@ -118,6 +122,8 @@ project-root/
     │               ├── waypoint_viewer.py   # basemap 上の自車軌跡
     │               ├── det2d_viewer.py      # 2D bounding box の描画
     │               ├── bbox_editor/         # 2D bounding box の編集（Components v2。editor.js / editor.css）
+    │               ├── cam_box_picker/      # カメラ画像上の 3D ボックスのクリック選択（Components v2）
+    │               ├── bev_box_editor/      # BEV の点群・3D ボックス表示とクリック選択（Components v2）
     │               ├── instance_tracking_viewer.py # インスタンスマスク・トラックの描画
     │               ├── depth_viewer.py      # 深度マップの可視化
     │               ├── pointcloud_viewer.py # 点群の 3D 表示（Plotly）
@@ -175,7 +181,7 @@ project-root/
                 ├── box_orientation_inference.py  # 向き推定モデルの実行（Box Fitting のパス 2 と向き推定ジョブで共有）
                 ├── box_orientation_correction.py # グローバルトラック単位の角度補正（dbscan_interp）
                 ├── track_smoother.py        # 動き（静止 / カルマンスムーザー）に応じた補正とトラックの結合（global_track_id）
-                └── box_fitting.py, box_fitting_moa.py, box_bottom.py, box_size.py  # 3D ボックス当てはめと補正
+                └── box_fitting.py, box_fitting_moa.py, box_bottom.py, box_size.py  # 3D ボックス当てはめと補正（box_size.py の本体は common/box_size.py）
 ```
 
 ## webappコンテナ（Streamlitによるフロントエンド＋SQLiteによるDB）

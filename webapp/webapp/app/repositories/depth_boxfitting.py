@@ -27,6 +27,7 @@ from app.models.ann_intermediate import (
     RUN_STATUS_RUNNING,
     RUN_STATUS_SUCCEEDED,
     BoxFitting3D,
+    BoxFittingManualSample,
     DepthEstimation,
     DepthEstimationParams,
     InstanceTracking2DParams,
@@ -259,12 +260,20 @@ class DepthBoxFittingRepository:
             )
             .scalar_subquery()
         )
+        # この run を点群表示に使っている manual の sample 数。
+        # 参照されている run は自動削除しない（手で消すときは警告する）
+        nbr_manual_samples = (
+            select(func.count()).select_from(BoxFittingManualSample)
+            .where(BoxFittingManualSample.source_params_id == DepthEstimationParams.id)
+            .scalar_subquery()
+        )
         stmt = (
             select(
                 DepthEstimationParams,
                 nbr_boxes.label("nbr_box_fittings"),
                 nbr_fitted.label("nbr_fitted"),
                 nbr_annotations.label("nbr_annotations"),
+                nbr_manual_samples.label("nbr_manual_samples"),
             )
             .where(
                 DepthEstimationParams.dataset_id == dataset_id,
@@ -276,11 +285,12 @@ class DepthBoxFittingRepository:
             stmt = stmt.where(DepthEstimationParams.status == status)
 
         out: list[dict[str, Any]] = []
-        for row, nbr, fitted, anns in self.session.execute(stmt):
+        for row, nbr, fitted, anns, manual_refs in self.session.execute(stmt):
             data = _run_to_dict(row)
             data["nbr_box_fittings"] = nbr
             data["nbr_fitted"] = fitted
             data["nbr_annotations"] = anns
+            data["nbr_manual_samples"] = manual_refs
             out.append(data)
         return out
 
@@ -554,14 +564,14 @@ class DepthBoxFittingRepository:
     ) -> list[str]:
         """古い run を削除して保持数を上限以内に収める.
 
-        Box Fitting は最終ステップなので参照による保護は不要だが、
-        実行中の run は残す。
+        実行中の run と、manual 編集が点群表示に使っている run は残す。
         """
         runs = self.list_runs(dataset_id, scene_token)
         protected = {r["id"] for r in runs[:keep]}
         targets = [
             r["id"] for r in runs
             if r["id"] not in protected and r["status"] != RUN_STATUS_RUNNING
+            and not r["nbr_manual_samples"]
         ]
         for params_id in targets:
             self.delete_run(params_id)

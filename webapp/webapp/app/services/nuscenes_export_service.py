@@ -75,7 +75,7 @@ def build_tables(
 
     Args:
         scene_tokens: 対象シーン。None ならデータセット全体
-        source: 'auto' | 'gt' | 'both'
+        source: 'auto' | 'gt' | 'both' | 'manual_priority'
         depth_estimation_params_id: 特定の run の自動アノテーションだけ出す
         visibility_token: 可視性が未設定の行に入れるトークン。
             None なら「最も見えている」レベルを自動で選ぶ

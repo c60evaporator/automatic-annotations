@@ -1,0 +1,35 @@
+.bev-root {
+  position: relative;
+  width: 100%;
+  user-select: none;
+}
+.bev-canvas {
+  display: block;
+  outline: none;
+  border-radius: 4px;
+  touch-action: none;
+}
+.bev-toolbar {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.bev-scale {
+  font: 12px sans-serif;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.bev-fit {
+  font: 12px sans-serif;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  border-radius: 4px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
