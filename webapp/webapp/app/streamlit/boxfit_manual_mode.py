@@ -86,6 +86,7 @@ NEW_BOX_ID = "__new__"
 OPT_SAMPLE = "boxfit_manual_sample_idx"
 OPT_COLOR = "boxfit_manual_color"
 OPT_TEXT = "boxfit_manual_text"
+OPT_DEPTH = "boxfit_manual_depth_instances"
 OPT_ADD_LABEL = "boxfit_manual_add_label"
 NONCE = "boxfit_manual_nonce"
 LEGEND_PREFIX = "boxfit_manual_legend"
@@ -93,9 +94,11 @@ LEGEND_PREFIX = "boxfit_manual_legend"
 W_SAMPLE = "_w_boxfit_manual_sample"
 W_COLOR = "_w_boxfit_manual_color"
 W_TEXT = "_w_boxfit_manual_text"
+W_DEPTH = "_w_boxfit_manual_depth_instances"
 W_ADD_LABEL = "_w_boxfit_manual_add_label"
 # 編集用 number_input（編集ごとに nonce を付けて作り直す）
 EDIT_FIELDS = ("x", "y", "l", "w", "yaw", "bottom", "height")
+BEV_KEY = "boxfit_manual_bev"
 # 寸法の number_input の下限 [m]
 MIN_SIZE_M = 0.05
 
@@ -236,6 +239,33 @@ def _finish_edit(dataset_id: str, scene_token: str, edit: dict[str, Any]) -> Non
     st.rerun()
 
 
+def _on_bev_edit() -> None:
+    """BEV でドラッグを離したとき（再実行の前）に、その値を number_input へ書き込む.
+
+    number_input は BEV より先に描くため、BEV の戻り値を見てからでは書き換えられない
+    （描いた後のウィジェットのキーは変更できない）。コールバックなら再実行の前に走るので、
+    この実行の全ビュー（カメラ画像・BEV・number_input）が同じ値で描かれる。
+    """
+    edit = _edit()
+    try:
+        value = st.session_state[BEV_KEY]["edit"]
+    except (KeyError, TypeError):
+        return
+    if edit is None or not isinstance(value, dict) or value.get("nonce") != edit["nonce"]:
+        return  # 終わった編集の値（キャンセル・保存の直後に届いたもの）は捨てる
+    try:
+        new = {
+            "x": round(float(value["cx"]), 2), "y": round(float(value["cy"]), 2),
+            "l": max(MIN_SIZE_M, round(float(value["l"]), 2)),
+            "w": max(MIN_SIZE_M, round(float(value["w"]), 2)),
+            "yaw": _wrap_deg(math.degrees(float(value["yaw"]))),
+        }
+    except (KeyError, TypeError, ValueError):
+        return
+    for field, v in new.items():
+        st.session_state[_edit_key(edit["nonce"], field)] = v
+
+
 def _cancel_edit(edit: dict[str, Any]) -> None:
     _clear_edit(edit)
     st.rerun()
@@ -357,9 +387,13 @@ def _render_camera(
 
 def _bev_groups(
     ctx: dict[str, Any], boxes: list[dict[str, Any]], source_run_id: str | None,
-    *, color_mode: str, enabled_labels: set[str],
+    *, color_mode: str, enabled_labels: set[str], show_depth: bool,
 ) -> list[dict[str, Any]]:
-    """引き継ぎ元の run の点群を、manual のトラックの色で返す（{color, points}）."""
+    """引き継ぎ元の run の点群を、manual のトラックの色で返す（{color, points}）.
+
+    show_depth が False なら LiDAR 点群だけを返す（Depth は位置精度が低いので、
+    ボックスの位置が正しいかを LiDAR だけで確かめられるようにする）。
+    """
     if not source_run_id:
         return []
     fittings = load_box_fittings(source_run_id, ctx["frame_tokens"], include_points=True)
@@ -395,7 +429,7 @@ def _bev_groups(
         if str((owner(f) or f)["label"]) in enabled_labels
     ]
     groups: list[dict[str, Any]] = []
-    for points_key in ("_depth", "points_lidar_ego"):
+    for points_key in (("_depth", "points_lidar_ego") if show_depth else ("points_lidar_ego",)):
         groups += group_instance_points(
             shown, color_mode=color_mode, points_key=points_key,
             key_fn=key_fn, color_fn=color_fn)
@@ -404,7 +438,7 @@ def _bev_groups(
 
 def _render_bev(
     ctx: dict[str, Any], boxes: list[dict[str, Any]], groups: list[dict[str, Any]],
-    *, edit_box: dict[str, Any] | None, edit_id: str | None,
+    *, edit_box: dict[str, Any] | None, edit_id: str | None, edit_nonce: int | None,
 ) -> str | None:
     """BEV に点群と manual ボックスを重ねる. クリックで選んだ id を返す."""
     total = sum(len(g["points"]) for g in groups) or 1
@@ -433,7 +467,7 @@ def _render_bev(
                  float(xy[:, 1].min() - margin), float(xy[:, 1].max() + margin))
 
     result = bev_box_editor(
-        key="boxfit_manual_bev",
+        key=BEV_KEY,
         view_key=ctx["sample_token"],
         height=BEV_HEIGHT,
         groups=payload,
@@ -443,6 +477,8 @@ def _render_bev(
         selected_id=ctx["selected_id"],
         edit_id=edit_id,
         edit_box=bev(edit_box) if edit_box else None,
+        edit_nonce=edit_nonce,
+        on_edit=_on_bev_edit,
     )
     if not ctx.get("source_run_id"):
         st.caption("引き継ぎ元の run が削除されているため、点群は表示できません")
@@ -641,6 +677,10 @@ def render_manual_mode(
     # ── 右下段: 表示オプション（編集中は出さない）──
     if not in_edit:
         with bottom_right:
+            S.init_sticky(W_DEPTH, OPT_DEPTH, True)
+            st.checkbox("Depth Instances", key=W_DEPTH,
+                        on_change=S.sync_sticky, args=(W_DEPTH, OPT_DEPTH),
+                        help="オフにすると BEV に LiDAR 点群だけを表示する")
             S.init_sticky(W_COLOR, OPT_COLOR, COLOR_MODE_LABEL)
             st.radio("Instance Color", COLOR_MODES, key=W_COLOR, horizontal=True,
                      on_change=S.sync_sticky, args=(W_COLOR, OPT_COLOR))
@@ -658,7 +698,7 @@ def render_manual_mode(
         # （凡例は未チェック、ラジオ・プルダウンは先頭）で表示し、次の操作でその値を
         # 送り返す（凡例が全て外れてボックスが消える）。消しておけば再表示の実行で
         # 正規キーから初期値を入れ直し、フロントエンドへ送れる
-        for key in (W_COLOR, W_TEXT, W_ADD_LABEL):
+        for key in (W_DEPTH, W_COLOR, W_TEXT, W_ADD_LABEL):
             st.session_state.pop(key, None)
         forget_legend_widgets(labels, LEGEND_PREFIX)
         enabled_labels = enabled_legend_labels(labels, LEGEND_PREFIX)
@@ -711,13 +751,19 @@ def render_manual_mode(
                     clicks.append(_render_camera(ctx, channel, drawn, edit_id=edit_id))
     with mid_left:
         clicks.append(_render_camera(ctx, CAM_LEFT, drawn, edit_id=edit_id))
+        if in_edit:
+            # 左上段の入力欄を圧迫しないよう、BEV の操作説明は CAM_BACK の下に置く
+            st.caption("BEV: 内側ドラッグ: 移動 / 前方の丸: 回転（Shift: 5 度刻み）/ "
+                       "辺の四角: 長さ・幅（反対側の辺は固定）/ Esc: ドラッグ中の取り消し")
     with mid_right:
         clicks.append(_render_camera(ctx, CAM_RIGHT, drawn, edit_id=edit_id))
     with mid_center:
         groups = _bev_groups(ctx, boxes, msample["source_params_id"],
-                             color_mode=color_mode, enabled_labels=enabled_labels)
+                             color_mode=color_mode, enabled_labels=enabled_labels,
+                             show_depth=bool(S.sticky_value(OPT_DEPTH, True)))
         bev_boxes = [b for b in drawn if b["id"] != edit_id]
-        clicks.append(_render_bev(ctx, bev_boxes, groups, edit_box=edit_box, edit_id=edit_id))
+        clicks.append(_render_bev(ctx, bev_boxes, groups, edit_box=edit_box, edit_id=edit_id,
+                                  edit_nonce=edit["nonce"] if in_edit else None))
 
     # ── クリックでの選択（全ビューで共有する）──
     if not in_edit:

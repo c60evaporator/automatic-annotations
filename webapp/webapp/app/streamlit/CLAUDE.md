@@ -568,6 +568,7 @@ manual編集モードは、以下のようなUIとする
                             - ラベルごとに指定した`settings.BOX_WIDTH_CORRECTIONS`辞書に基づき、全フレームを考慮した幅補正を実施
                             - ラベルごとに指定した`settings.BOX_LENGTH_CORRECTIONS`辞書に基づき、全フレームを考慮した長さ補正を実施
                 - Cancel Mergeボタン: 普段は無効化されているが、Select for Mergeフラグが立って他のボックスが選択されている間は有効化される。押すとSelect for Mergeフラグがキャンセルされる
+                - Depth Instancesチェックボックス: チェックしているときはLiDARとDepth点群両方を表示し、チェックしていないときはLiDAR点群のみを表示する
                 - Instance Colorラジオボタン
                     - Label
                     - Global Track

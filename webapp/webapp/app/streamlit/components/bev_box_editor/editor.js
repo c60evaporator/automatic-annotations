@@ -9,14 +9,25 @@
 //   mode       : "select" | "view" | "edit"
 //   selected_id / merge_id : 強調表示するボックス
 //   edit_id / edit_box     : 編集中のボックス（edit_box の値で描き、他は薄くする）
+//   edit_nonce             : 編集の識別子（trigger edit に付けて返す）
 //
-// Python へ返す値: trigger select … クリックしたボックスの id（何もない場所は ""）
+// Python へ返す値:
+//   trigger select … クリックしたボックスの id（何もない場所は ""）
+//   trigger edit   … edit モードでドラッグを離したときの {nonce, cx, cy, l, w, yaw}
+//
+// edit モードの操作: 内側ドラッグ: 移動 / 回転ハンドル（前方の丸）: 回転（Shift: 5 度刻み）/
+//   辺のハンドル: 反対側の辺を固定して長さ・幅を変える / Esc: ドラッグ中の変更を取り消す
 //
 // 画面座標: sx = (x - ox) * s, sy = (oy - y) * s（x が右、y が上）
 
 const CLICK_SLOP_PX = 4;
 const MIN_SCALE = 0.5, MAX_SCALE = 200;   // [px/m]
 const BG = "#ffffff", GRID = "#e6e6e6", AXIS_TEXT = "#999";
+const HANDLE_PX = 9;          // 辺のハンドル（正方形）の一辺
+const HANDLE_HIT_PX = 9;      // ハンドルの当たり判定の半径
+const ROT_OFFSET_PX = 26;     // 回転ハンドルを前面の中点からどれだけ離すか
+const MIN_SIZE_M = 0.05;
+const YAW_SNAP_RAD = Math.PI / 36;  // Shift で 5 度刻み
 
 export default function (component) {
   const { data, parentElement, setTriggerValue } = component;
@@ -38,6 +49,11 @@ export default function (component) {
   S.setTriggerValue = setTriggerValue;
   const canvas = root.querySelector(".bev-canvas");
 
+  // ドロップ後は、Python から新しい edit_box が届くまで手元の値で描く（元の位置へ一瞬戻さない）
+  if (S.dropped && (S.dropped.nonce !== data.edit_nonce
+                    || S.dropped.base !== JSON.stringify(data.edit_box))) {
+    S.dropped = null;
+  }
   if (S.viewKey !== data.view_key || !S.view) {
     S.viewKey = data.view_key;
     S.view = null;  // 描画時にキャンバスの大きさで Fit する
@@ -70,6 +86,73 @@ function toScreen(S, x, y) {
 
 function toWorld(S, px, py) {
   return [px / S.view.s + S.view.ox, S.view.oy - py / S.view.s];
+}
+
+// 描画・操作に使う編集中のボックス（ドラッグ中・ドロップ直後は手元の値）
+function editBox(S) {
+  if (!S.data.edit_box) return null;
+  if (S.drag && S.drag.box) return S.drag.box;
+  if (S.dropped) return S.dropped.box;
+  return S.data.edit_box;
+}
+
+// 編集中のボックスのハンドル（画面座標）。辺: axis 0=長さ(u) / 1=幅(v)、sign=+1 は前・左
+function handles(S, b) {
+  const c = Math.cos(b.yaw), s = Math.sin(b.yaw);
+  const at = (u, v) => toScreen(S, b.cx + u * c - v * s, b.cy + u * s + v * c);
+  const edges = [
+    { axis: 0, sign: 1, p: at(b.l / 2, 0) }, { axis: 0, sign: -1, p: at(-b.l / 2, 0) },
+    { axis: 1, sign: 1, p: at(0, b.w / 2) }, { axis: 1, sign: -1, p: at(0, -b.w / 2) },
+  ];
+  // 回転ハンドルは前面の中点から、画面上で前方へ一定距離離す（拡大率によらず掴める）
+  const front = edges[0].p;
+  const rot = [front[0] + ROT_OFFSET_PX * c, front[1] - ROT_OFFSET_PX * s];
+  return { edges, rot, front };
+}
+
+// 押した位置で始める操作: rotate / edge / move（ボックスの外は null = パン）
+function editHit(S, b, px, py) {
+  const h = handles(S, b);
+  if (Math.hypot(px - h.rot[0], py - h.rot[1]) <= HANDLE_HIT_PX) return { kind: "rotate" };
+  for (const e of h.edges) {
+    if (Math.hypot(px - e.p[0], py - e.p[1]) <= HANDLE_HIT_PX) {
+      return { kind: "edge", axis: e.axis, sign: e.sign };
+    }
+  }
+  const [wx, wy] = toWorld(S, px, py);
+  return insideBox(b, wx, wy) ? { kind: "move" } : null;
+}
+
+// ドラッグ開始時のボックス b0 と、開始・現在のポインタ（ワールド座標）から新しいボックスを作る
+function applyEdit(op, b0, start, cur, shift) {
+  const b = { ...b0 };
+  if (op.kind === "move") {
+    b.cx = b0.cx + (cur[0] - start[0]);
+    b.cy = b0.cy + (cur[1] - start[1]);
+  } else if (op.kind === "rotate") {
+    const a0 = Math.atan2(start[1] - b0.cy, start[0] - b0.cx);
+    const a1 = Math.atan2(cur[1] - b0.cy, cur[0] - b0.cx);
+    let yaw = b0.yaw + (a1 - a0);
+    if (shift) yaw = Math.round(yaw / YAW_SNAP_RAD) * YAW_SNAP_RAD;
+    b.yaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
+  } else if (op.kind === "edge") {
+    // 反対側の辺を固定し、掴んだ辺をポインタの位置（その軸への射影）まで動かす
+    const c = Math.cos(b0.yaw), s = Math.sin(b0.yaw);
+    const axis = op.axis === 0 ? [c, s] : [-s, c];
+    const half = (op.axis === 0 ? b0.l : b0.w) / 2;
+    const proj = (cur[0] - b0.cx) * axis[0] + (cur[1] - b0.cy) * axis[1];
+    const fixed = -op.sign * half;
+    const len = Math.max(MIN_SIZE_M, op.sign * (proj - fixed));
+    const mid = fixed + op.sign * len / 2;
+    b.cx = b0.cx + mid * axis[0];
+    b.cy = b0.cy + mid * axis[1];
+    if (op.axis === 0) b.l = len; else b.w = len;
+  }
+  return b;
+}
+
+function sameBox(a, b) {
+  return ["cx", "cy", "l", "w", "yaw"].every((k) => Math.abs(a[k] - b[k]) < 1e-9);
 }
 
 function pointerPos(canvas, e) {
@@ -128,6 +211,15 @@ function bindEvents(S, canvas, root) {
     canvas.focus({ preventScroll: true });
     const [px, py] = pointerPos(canvas, e);
     S.drag = { sx: px, sy: py, view: { ...S.view }, moved: false, button: e.button };
+    const b = editBox(S);
+    if (S.data.mode === "edit" && b && e.button === 0) {
+      const op = editHit(S, b, px, py);
+      if (op) {
+        S.drag.op = op;
+        S.drag.box0 = { ...b };
+        S.drag.start = toWorld(S, px, py);
+      }
+    }
     canvas.setPointerCapture(e.pointerId);
   });
 
@@ -135,11 +227,17 @@ function bindEvents(S, canvas, root) {
     const [px, py] = pointerPos(canvas, e);
     const d = S.drag;
     if (!d) {
-      const [wx, wy] = toWorld(S, px, py);
-      canvas.style.cursor = S.data.mode === "select" && pickAt(S, wx, wy) ? "pointer" : "grab";
+      canvas.style.cursor = hoverCursor(S, px, py);
       return;
     }
     if (Math.hypot(px - d.sx, py - d.sy) >= CLICK_SLOP_PX) d.moved = true;
+    if (d.op) {
+      if (d.moved && !d.cancelled) {
+        d.box = applyEdit(d.op, d.box0, d.start, toWorld(S, px, py), e.shiftKey);
+        draw(S, canvas, root);
+      }
+      return;
+    }
     if (d.moved) {
       S.view.ox = d.view.ox - (px - d.sx) / S.view.s;
       S.view.oy = d.view.oy + (py - d.sy) / S.view.s;
@@ -153,6 +251,18 @@ function bindEvents(S, canvas, root) {
     S.drag = null;
     if (!d) return;
     try { canvas.releasePointerCapture(e.pointerId); } catch (_) { /* 解放済み */ }
+    if (d.op) {
+      // 離した時点の値だけを Python へ返す（ドラッグ中は BEV だけを動かす）
+      if (d.box && !d.cancelled && !sameBox(d.box, d.box0) && e.type === "pointerup") {
+        S.dropped = { box: d.box, nonce: S.data.edit_nonce, base: JSON.stringify(S.data.edit_box) };
+        S.setTriggerValue("edit", {
+          nonce: S.data.edit_nonce, cx: d.box.cx, cy: d.box.cy,
+          l: d.box.l, w: d.box.w, yaw: d.box.yaw,
+        });
+      }
+      draw(S, canvas, root);
+      return;
+    }
     if (!d.moved && d.button === 0 && S.data.mode === "select") {
       const [px, py] = pointerPos(canvas, e);
       const [wx, wy] = toWorld(S, px, py);
@@ -164,6 +274,33 @@ function bindEvents(S, canvas, root) {
   };
   canvas.addEventListener("pointerup", endDrag);
   canvas.addEventListener("pointercancel", endDrag);
+
+  canvas.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && S.drag && S.drag.op) {
+      e.preventDefault();
+      S.drag.cancelled = true;
+      S.drag.box = null;
+      draw(S, canvas, root);
+    }
+  });
+}
+
+function hoverCursor(S, px, py) {
+  const [wx, wy] = toWorld(S, px, py);
+  if (S.data.mode === "select") return pickAt(S, wx, wy) ? "pointer" : "grab";
+  const b = editBox(S);
+  if (S.data.mode !== "edit" || !b) return "grab";
+  const op = editHit(S, b, px, py);
+  if (!op) return "grab";
+  if (op.kind === "move") return "move";
+  if (op.kind === "rotate") return "alias";
+  // 辺の向き（画面上）に近い方のリサイズカーソル
+  const yaw = b.yaw + (op.axis === 0 ? 0 : Math.PI / 2);
+  const deg = ((-yaw * 180 / Math.PI) % 180 + 180) % 180;
+  if (deg < 22.5 || deg >= 157.5) return "ew-resize";
+  if (deg < 67.5) return "nwse-resize";
+  if (deg < 112.5) return "ns-resize";
+  return "nesw-resize";
 }
 
 // ── 描画 ──────────────────────────────────────────────────────────────────
@@ -248,7 +385,11 @@ function draw(S, canvas, root) {
     drawBox(S, ctx, b, { width: sel ? 3.5 : 2, fill: sel ? 0.25 : merge ? 0.12 : 0, dashed: merge, outline: sel || merge });
   }
   ctx.globalAlpha = 1;
-  if (editing) drawBox(S, ctx, d.edit_box, { width: 3.5, fill: 0.25, dashed: false, outline: true });
+  if (editing) {
+    const eb = editBox(S);
+    drawBox(S, ctx, eb, { width: 3.5, fill: 0.25, dashed: false, outline: true });
+    if (d.mode === "edit") drawHandles(S, ctx, eb);
+  }
 
   const scale = root.querySelector(".bev-scale");
   if (scale) scale.textContent = `grid ${+step.toFixed(2)} m`;
@@ -290,6 +431,27 @@ function drawBox(S, ctx, b, opt) {
     ctx.fillStyle = b.color;
     ctx.fillText(b.text, top[0] + 2, top[1] - 3);
   }
+}
+
+function drawHandles(S, ctx, b) {
+  const h = handles(S, b);
+  ctx.save();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = "#000";
+  ctx.beginPath();
+  ctx.moveTo(h.front[0], h.front[1]);
+  ctx.lineTo(h.rot[0], h.rot[1]);
+  ctx.stroke();
+  ctx.fillStyle = "#fff";
+  ctx.beginPath();
+  ctx.arc(h.rot[0], h.rot[1], 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  for (const e of h.edges) {
+    ctx.fillRect(e.p[0] - HANDLE_PX / 2, e.p[1] - HANDLE_PX / 2, HANDLE_PX, HANDLE_PX);
+    ctx.strokeRect(e.p[0] - HANDLE_PX / 2, e.p[1] - HANDLE_PX / 2, HANDLE_PX, HANDLE_PX);
+  }
+  ctx.restore();
 }
 
 function hexAlpha(hex, a) {

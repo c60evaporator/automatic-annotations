@@ -123,7 +123,7 @@ project-root/
     │               ├── det2d_viewer.py      # 2D bounding box の描画
     │               ├── bbox_editor/         # 2D bounding box の編集（Components v2。editor.js / editor.css）
     │               ├── cam_box_picker/      # カメラ画像上の 3D ボックスのクリック選択（Components v2）
-    │               ├── bev_box_editor/      # BEV の点群・3D ボックス表示とクリック選択（Components v2）
+    │               ├── bev_box_editor/      # BEV の点群・3D ボックス表示、クリック選択とドラッグ編集（Components v2）
     │               ├── instance_tracking_viewer.py # インスタンスマスク・トラックの描画
     │               ├── depth_viewer.py      # 深度マップの可視化
     │               ├── pointcloud_viewer.py # 点群の 3D 表示（Plotly）
@@ -287,6 +287,7 @@ project-root/
 - ウィジェットの key に値を書き込んで「自動リセット」しない。ウィジェット状態と競合し、以後の操作が反映されなくなるため。無効化は使用時に AND を取る
 - 選択肢や初期値が動的に変わるウィジェットには必ず key を付ける。key 無しで value= を変えると別ウィジェット扱いになり、ユーザーの選択が失われるため
 - 編集モード中などに一時的に描画しないウィジェットは、描画しない間に `session_state` からウィジェットキーを消し（値は正規キーに残す）、再表示した実行で正規キーから初期値を入れ直す。キーが残ったまま再表示すると、サーバー側は値を保持していてもフロントエンドは捨てた状態の代わりに既定値（チェックボックスは未チェック、ラジオ・selectboxは先頭）で表示し、次の操作でその既定値を送り返してしまう（manual編集の凡例が全て外れてボックスが消えた）。`AppTest` はサーバー側の値しか見ないので再現しない
+- Components v2 の操作結果を、同じ実行で先に描いたウィジェット（number_input など）へ反映するときは、戻り値ではなく `on_<event>_change` コールバックの中で `st.session_state[key]["<event>"]` を読んで書き込む。コールバックは再実行の前に走るので全ビューが同じ値で描かれるが、戻り値を見てからではそのウィジェットのキーを変更できない（`bev_box_editor` の `on_edit`）
 
 ### Testing
 - Streamlitのページは `streamlit.testing.v1.AppTest` でヘッドレスに実行して検証できる
