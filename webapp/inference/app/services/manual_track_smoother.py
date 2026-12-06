@@ -32,7 +32,11 @@ def rerun_track_smoother(
 
     Returns:
         ``{"boxes": [{id, global_track_id, center_ego, size_wlh, yaw_ego,
-        position_corrected, yaw_corrected, size_corrected, kind}], "diagnostics": {...}}``
+        position_corrected, yaw_corrected, size_corrected, kind,
+        motion_correction, motion_corrected}], "diagnostics": {...}}``。
+        motion_correction は推論パイプラインの ``fit_metrics["motion_correction"]``、
+        motion_corrected は寸法補正前のボックス、diagnostics は ``track_smoother_diagnostics``
+        と同じ形（num_static_links 等の件数を足したもの）
     """
     # 明示的に再実行するので、run で無効にしていても行う
     params = {**box_fitting_params,
@@ -59,6 +63,12 @@ def rerun_track_smoother(
 
     motion = correct_track_motion(fitted, reference_ego_poses, params, has_lidar=has_lidar)
     global_ids = motion["global_ids"]
+    # 動きに応じた補正の後・寸法補正の前のボックス（Track Smoother タブの Before Correction）
+    motion_corrected = {
+        box_id: {"center_ego": list(row["center_ego"]), "size_wlh": list(row["size_wlh"]),
+                 "yaw_ego": float(row["yaw_ego"])}
+        for box_id, row in rows.items()
+    }
 
     # 手修正のボックスを含む global_track は寸法補正の対象外
     fixed_tracks = {global_ids.get(tid, tid) for tid, _, row, _, _ in fitted if row["_fixed"]}
@@ -84,14 +94,15 @@ def rerun_track_smoother(
             "yaw_corrected": bool(motion_record.get("yaw_corrected")),
             "size_corrected": "global_size_correction" in (row.get("fit_metrics") or {}),
             "kind": motion_record.get("kind"),
+            "motion_correction": motion_record or None,
+            "motion_corrected": motion_corrected[box["id"]],
         })
     diagnostics = motion["diagnostics"]
+    # 推論パイプラインの track_smoother_diagnostics と同じ形に、件数の要約を足す
     return {
         "boxes": results,
         "diagnostics": {
-            "num_static": diagnostics["num_static"],
-            "num_moving": diagnostics["num_moving"],
-            "num_short": diagnostics["num_short"],
+            **diagnostics,
             "num_static_links": len(diagnostics["static_links"]),
             "num_moving_links": len(diagnostics["moving_links"]),
             "num_size_corrected_tracks": size_stats["num_tracks"],

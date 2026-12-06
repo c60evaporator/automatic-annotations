@@ -62,6 +62,8 @@ BOXFIT_RESULTS = "sel_boxfit_results"             # {"depth":[], "lidar":[], "bo
 BOXFIT_PARTIAL_SINCE = "sel_boxfit_since"
 BOXFIT_SAVED_JOB_ID = "sel_boxfit_saved_job"
 BOXFIT_VIEW_RUN_ID = "sel_boxfit_view_run"
+# 通常画面の 4 タブで manual を表示しているか（点群は manual の引き継ぎ元の run）
+BOXFIT_VIEW_MANUAL = "sel_boxfit_view_manual"
 # manual 編集モードの状態
 BOXFIT_MANUAL_MODE = "sel_boxfit_manual_mode"          # manual 編集モード中か
 BOXFIT_MANUAL_EDIT = "sel_boxfit_manual_edit"          # 編集中のボックス
@@ -89,7 +91,7 @@ _CASCADE: dict[str, tuple[str, ...]] = {
                  TRACKING_JOB_ID, TRACKING_RESULTS, TRACKING_PARTIAL_SINCE,
                  TRACKING_SAVED_JOB_ID, TRACKING_VIEW_RUN_ID,
                  BOXFIT_JOB_ID, BOXFIT_PENDING_RUN_ID, BOXFIT_RESULTS,
-                 BOXFIT_PARTIAL_SINCE, BOXFIT_SAVED_JOB_ID, BOXFIT_VIEW_RUN_ID,
+                 BOXFIT_PARTIAL_SINCE, BOXFIT_SAVED_JOB_ID, BOXFIT_VIEW_RUN_ID, BOXFIT_VIEW_MANUAL,
                  BOXFIT_MANUAL_MODE, BOXFIT_MANUAL_EDIT, BOXFIT_MANUAL_SELECTED,
                  BOXFIT_MANUAL_MERGE,
                  DET2D_PARAMS_ID, TRACKING_PARAMS_ID, DEPTH_PARAMS_ID),
@@ -100,7 +102,7 @@ _CASCADE: dict[str, tuple[str, ...]] = {
                   TRACKING_JOB_ID, TRACKING_RESULTS, TRACKING_PARTIAL_SINCE,
                   TRACKING_SAVED_JOB_ID, TRACKING_VIEW_RUN_ID,
                   BOXFIT_JOB_ID, BOXFIT_PENDING_RUN_ID, BOXFIT_RESULTS,
-                  BOXFIT_PARTIAL_SINCE, BOXFIT_SAVED_JOB_ID, BOXFIT_VIEW_RUN_ID,
+                  BOXFIT_PARTIAL_SINCE, BOXFIT_SAVED_JOB_ID, BOXFIT_VIEW_RUN_ID, BOXFIT_VIEW_MANUAL,
                   BOXFIT_MANUAL_MODE, BOXFIT_MANUAL_EDIT, BOXFIT_MANUAL_SELECTED,
                  BOXFIT_MANUAL_MERGE,
                   DET2D_PARAMS_ID, TRACKING_PARAMS_ID, DEPTH_PARAMS_ID),
@@ -142,7 +144,7 @@ def clear_all() -> None:
                 TRACKING_JOB_ID, TRACKING_RESULTS, TRACKING_PARTIAL_SINCE,
                 TRACKING_SAVED_JOB_ID, TRACKING_VIEW_RUN_ID,
                 BOXFIT_JOB_ID, BOXFIT_PENDING_RUN_ID, BOXFIT_RESULTS,
-                BOXFIT_PARTIAL_SINCE, BOXFIT_SAVED_JOB_ID, BOXFIT_VIEW_RUN_ID,
+                BOXFIT_PARTIAL_SINCE, BOXFIT_SAVED_JOB_ID, BOXFIT_VIEW_RUN_ID, BOXFIT_VIEW_MANUAL,
                 BOXFIT_MANUAL_MODE, BOXFIT_MANUAL_EDIT, BOXFIT_MANUAL_SELECTED,
                  BOXFIT_MANUAL_MERGE,
                 DET2D_PARAMS_ID, TRACKING_PARAMS_ID, DEPTH_PARAMS_ID):

@@ -17,6 +17,7 @@ from app.models.ann_intermediate import (
     MANUAL_STATUS_AUTO_ANNOTATED,
     BoxFittingManualBox,
     BoxFittingManualSample,
+    BoxFittingManualScene,
 )
 from app.models.annotation import SOURCE_MANUAL, Instance, SampleAnnotation
 from app.models.scene import Sample
@@ -28,7 +29,8 @@ CHUNK_SIZE = 2_000
 BOX_FIELDS = (
     "manual_track_id", "label", "center_ego", "size_wlh", "yaw_ego",
     "manually_modified", "source_box_fitting_id", "sensor_origin_xy", "hull_xy",
-    "num_points", "num_points_lidar", "has_lidar",
+    "num_points", "num_points_lidar", "has_lidar", "source_member_keys",
+    "track_smoother_record",
 )
 
 
@@ -190,6 +192,12 @@ class DepthBoxFittingManualRepository:
 
     def delete_scene(self, dataset_id: str, scene_token: str) -> int:
         """シーンの manual をすべて削除する（ボックスは CASCADE）. 削除した sample 数を返す."""
+        scene_table = BoxFittingManualScene.__table__
+        self.session.execute(
+            delete(scene_table).where(
+                scene_table.c.dataset_id == dataset_id, scene_table.c.scene_token == scene_token,
+            )
+        )
         table = BoxFittingManualSample.__table__
         result = self.session.execute(
             delete(table).where(
@@ -197,6 +205,34 @@ class DepthBoxFittingManualRepository:
             )
         )
         return result.rowcount or 0
+
+    # ── シーン単位の状態 ──────────────────────────────────────────────────
+
+    def get_scene_state(self, dataset_id: str, scene_token: str) -> dict[str, Any] | None:
+        """シーンの状態（最後の編集日時・Rerun Track Smoother の日時と診断）. 無ければ None."""
+        table = BoxFittingManualScene.__table__
+        row = self.session.execute(
+            select(table).where(table.c.dataset_id == dataset_id,
+                                table.c.scene_token == scene_token)
+        ).mappings().first()
+        return dict(row) if row else None
+
+    def update_scene_state(self, dataset_id: str, scene_token: str, **values: Any) -> None:
+        """シーンの状態を書き換える（行が無ければ作る）."""
+        table = BoxFittingManualScene.__table__
+        result = self.session.execute(
+            update(table).where(table.c.dataset_id == dataset_id,
+                                table.c.scene_token == scene_token).values(**values)
+        )
+        if not result.rowcount:
+            self.session.execute(insert(table).values(
+                id=str(uuid.uuid4()), dataset_id=dataset_id, scene_token=scene_token, **values))
+
+    def touch_scene(self, dataset_id: str, scene_token: str) -> datetime:
+        """manual のボックスを変更した日時を記録する."""
+        now = _utcnow()
+        self.update_scene_state(dataset_id, scene_token, edited_at=now)
+        return now
 
     # ── ボックス単位の編集 ────────────────────────────────────────────────
 

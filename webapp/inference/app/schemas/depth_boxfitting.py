@@ -313,6 +313,10 @@ class TrackSmootherBoxResult(BaseModel):
     size_corrected: bool = False
     # static / moving / short（track_smoother の判定）
     kind: str | None = None
+    # 推論パイプラインの fit_metrics["motion_correction"] と同じ記録
+    motion_correction: dict[str, Any] | None = None
+    # 動きに応じた補正の後・寸法補正の前のボックス {center_ego, size_wlh, yaw_ego}
+    motion_corrected: dict[str, Any] | None = None
 
 
 class TrackSmootherResponse(BaseModel):

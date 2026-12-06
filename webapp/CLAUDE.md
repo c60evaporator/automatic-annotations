@@ -72,7 +72,7 @@ project-root/
     │       │   ├── annotation.py            # Category, Attribute, Visibility, Instance, SampleAnnotation, annotation_attribute, SOURCE_* 定数
     │       │   ├── sensor.py                # Sensor, CalibratedSensor, EgoPose, SampleData
     │       │   ├── map.py                   # MapMeta
-    │       │   └── ann_intermediate.py      # 自動アノテーションの中間出力（Detection2DParams, Detection2D, Detection2DManualFrame, Detection2DManualBox, InstanceTracking2DParams, InstanceTracking2D, DepthEstimationParams, DepthEstimation, LidarPointcloud, BoxFitting3D, BoxFittingManualSample, BoxFittingManualBox）
+    │       │   └── ann_intermediate.py      # 自動アノテーションの中間出力（Detection2DParams, Detection2D, Detection2DManualFrame, Detection2DManualBox, InstanceTracking2DParams, InstanceTracking2D, DepthEstimationParams, DepthEstimation, LidarPointcloud, BoxFitting3D, BoxFittingManualSample, BoxFittingManualBox, BoxFittingManualScene）
     │       ├── repositories/                # DBアクセスの抽象化（クエリの責務）。戻り値は必ず dict
     │       │   ├── dataset.py               # データセット単位のクエリ
     │       │   ├── scene.py                 # シーン単位のクエリ

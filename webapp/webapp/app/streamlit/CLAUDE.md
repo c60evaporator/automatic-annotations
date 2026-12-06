@@ -324,9 +324,10 @@ manual編集モードは、以下のようなUIとする
     - runが成功した場合、フィッティングしたボックスを`sample_annotations`テーブル（global座標）へ書き込む（`source='auto'`。global_track_idごと（結合しないrunでは（カメラ, track_id）ごと）に`instances`テーブルのレコードを1つ作り、prev/nextチェーンも張る。`depth_estimation_params_id`で生成元のrunを辿れる）。生成したアノテーション数はtoastで通知する
     - 保存後、同じ(dataset_id, scene_token)のrunが`settings.DEPTH_MAX_RUNS_PER_SCENE`件を超えていれば、新しい順に上限件数を残し、それより古いrunのうちmanual編集レコードが参照していないものを削除する（CASCADEで紐づく`depth_estimations`、`lidar_pointclouds`、`box_fittings`、`sample_annotations`テーブルのレコードと、`DERIVED_ROOT`配下の派生ファイルも削除される）
 - `depth_estimation_params`テーブルに当該Sceneのレコードがあれば、param_col中央下部の「保存済みの推論結果（N 件）」エクスパンダーに、ラジオボタン付きでレコード一覧をリスト表示する。各行には表示中のrunを示す「★」、開始時刻、`status`、フィッティング成功数 / 全インスタンス数、生成したアノテーション数、Use LiDAR、run ID（`tools/check_depth_boxfitting.py`の`--run`に渡すため）を表示する。リストの下には「この run を表示」と「削除」ボタンを設置し、押すと以下のように動作する
-    - 「この run を表示」ボタン: 押すと後述のview_colで表示される点群や3Dバウンディングボックス等の情報をラジオボタン選択したレコードのものに切り替える
+    - 「この run を表示」ボタン: 押すと後述のview_colで表示される点群や3Dバウンディングボックス等の情報をラジオボタン選択したレコードのものに切り替える。manualのレコードを選択しているときは、各タブをmanual表示（後述の「通常画面でのmanual表示」）に切り替える
     - 「削除」ボタン: 押すと選択した`depth_estimation_params`テーブルのレコードと、CASCADEで紐づく`depth_estimations`、`lidar_pointclouds`、`box_fittings`、`sample_annotations`テーブルのレコード、および`DERIVED_ROOT`配下の派生ファイルも削除される。選択中のrunが3Dアノテーションを生成している場合は、「削除すると一緒に消えます」という警告をボタンの上に表示する
 - view_colに表示するrunは、推論実施前は最新の成功したrunとし、推論実施後は保存した推論結果のrunとする（「この run を表示」で切り替え可能）。表示するrunが無い場合、各タブには「保存済みの推論結果がありません。」と表示する
+    - 当該シーンにmanual編集レコードがあれば、推論実施前（ページを開いた時点）はmanual表示とする（Detection2Dページと同じ）。manual編集モードに入ると、抜けた後もmanual表示とする。推論を実施したら、保存した推論結果のrunの表示に切り替える
 - param_col最下部に、表示するsampleを選択するためのSelect Sampleスライダを設置し、全てのSampleを選択できるようにする（初期値は中央）
 - map_colにはDetection2Dページ・Instance Trackingページと同様、各sampleの位置をwaypointとして地図上にPlotlyで表示し、上記Select Sampleスライダで選択中のsampleの位置を強調表示する
 - 画面下部は、Depth Estimation, PointCloud, Box Fitting, Track Smoother, Box on Camの5つのタブで分割した上で、view_col（8）, opt_col（1）で左右に分割する。view_colは各種推論結果をカメラ・LiDAR点群等のセンサデータと重ねて描画し、opt_colに配置した表示条件を指定するためのウィジェットに基づき表示を変化させる。点群・ボックスはパイプラインと同じく、そのsampleの基準ego座標（`settings.EGO_REFERENCE_CHANNEL`のego_pose）で表示する。各タブの詳細は以下
@@ -356,7 +357,7 @@ manual編集モードは、以下のようなUIとする
             - Distance Filter: さらにDistance Filterを適用した点群（対象外のラベルはL-shape Filterと同じ）
         - Depth Instanceラジオボタン: Depth点群を補正前（raw）と、LiDARを基準に補正した後（LiDAR corrected）のどちらで表示するか（デフォルトはLiDAR corrected。当てはめに使っているのが補正後の点群なので、rawだとボックスと点群がずれて見えるため）。補正できなかったインスタンスは補正前で表示し、LiDAR corrected選択時はDepth点群を使わなかった（LiDARのみで当てはめた）インスタンスのDepth点群は表示しない
         - L-shape Filterチェックボックス: L-shape Filterの途中経過を重ねて表示する（赤い×／＋が手前輪郭の点（Depth／LiDAR）、半透明の面が検出したL字。面の色はInstance Colorの指定に従う）。可視化情報の無い古いrunのインスタンスがあれば件数を表示する
-        - Fitted Boxesラジオボタン: 以下の選択肢に応じて、フィッティングされた3Dバウンディングボックスを重ねて表示（色はInstance Colorの指定に従う。First Fit・Local Correctedの記録元と古いrun・手修正ボックスの扱いはBox Fittingタブと同じ）
+        - Fitted Boxesラジオボタン: 以下の選択肢に応じて、フィッティングされた3Dバウンディングボックスを重ねて表示（色はInstance Colorの指定に従う。First Fit・Local Correctedの記録元と古いrunの扱いはBox Fittingタブと同じ）
             - None: ボックスを表示しない
             - First Fit: 最初にフィッティングされたときのボックス（cenvex_hull_moa等で推定したボックス）を表示
             - Local Corrected: 個々のボックス単位の補正（底面高さの補正＋角度補正）適用後のボックスを表示
@@ -378,7 +379,7 @@ manual編集モードは、以下のようなUIとする
         - Depth Instancesチェックボックス: チェックするとインスタンスごとのDepth点群を表示（円形マーカーで、Instance Colorで指定した色で表示。デフォルトはオン）。Depth点群を使わなかったインスタンスのDepth点群は表示しない
         - Convex-Hullチェックボックス: チェックすると当てはめに使った凸包を重ねて表示（デフォルトはオン）
         - Depth Instanceラジオボタン: Depth点群を補正前（raw）と補正後（LiDAR corrected）のどちらで表示するか（デフォルトはLiDAR corrected。当てはめに使っているのが補正後の点群なので、rawだとボックスと点群がずれて見えるため）
-        - Fitted Boxesラジオボタン: 以下の選択肢に応じて、表示されるバウンディングボックスを切り替える（色はInstance Colorの指定に従う。デフォルトはFinal Box。First Fit・Local Correctedは推論サーバーが`box_fittings.fit_metrics`の`first_fit`・`local_corrected`に記録したボックスで、記録の無い古いrunでは表示せず件数をキャプションに出す。手修正したボックスはどの選択肢でも手修正後のボックスを表示する）
+        - Fitted Boxesラジオボタン: 以下の選択肢に応じて、表示されるバウンディングボックスを切り替える（色はInstance Colorの指定に従う。デフォルトはFinal Box。First Fit・Local Correctedは推論サーバーが`box_fittings.fit_metrics`の`first_fit`・`local_corrected`に記録したボックスで、記録の無い古いrunでは表示せず件数をキャプションに出す）
             - First Fit: 最初にフィッティングされたときのボックス（cenvex_hull_moa等で推定したボックス）を表示
             - Local Corrected: 個々のボックス単位の補正（底面高さの補正＋角度補正）適用後のボックスを表示
             - Orientation Corrected: 複数フレームを考慮した補正のうち、高さ補正＋角度補正まで適用したボックスを表示（`fit_metrics`の`orientation_corrected`。記録の無い古いrunでは表示しない）
@@ -481,12 +482,32 @@ manual編集モードは、以下のようなUIとする
             - Applyボタン: 上で指定したパラメータで点群を作り直してキャンバスに表示する（スライダの無いパラメータ（Small Mask nb_points / min_samples Ratio、Min LiDAR Points to use LiDAR、Max LiDAR Points to use Depth、L-shape Filterの対象ラベル・内部定数等）は推論時の値を引き継ぐ）。Apply後は、インスタンス数・残存点数と「この結果は保存されません（runの記録は実行時のまま）」というキャプションと、推論時との除去点数の比較を表示する。Global Trackの色分けは推論時のカメラ間結合の結果のまま（再フィルタでは結合をやり直さない）
             - Resetボタン: 推論サーバーでの推論実行時の点群表示に戻す（Apply後のみ有効）
 
+#### 通常画面でのmanual表示
+
+「保存済みの推論結果」でmanualを選んで「この run を表示」を押すと、各タブにmanualのボックスを表示する（manual編集モードではなく、通常画面のまま）
+- ボックスはmanualのボックス、点群・深度マップ・マスクはmanualの引き継ぎ元のrun（`box_fitting_manual_samples.source_params_id`。複数あれば最も多くのSampleが参照するもの）の保存値を表示する。引き継ぎ元のrunが削除されていれば点群は表示しない。タブの上に、manualを表示していることを示すメッセージを表示する
+- Instance Color / Instance textの選択肢はLabelとGlobal Track（= `manual_track_id`）だけにする（Instance textはNoneも残す）。runの表示とは別に選択を保持する
+- 点群は、それをまとめたmanualの箱のトラック・ラベルで色分けする（runの点群の行の鍵を`source_member_keys`で引く）。どのmanualの箱にも属さない点群（削除した箱・当てはめに失敗したインスタンスの点群）は灰色にする
+- Fitted Boxesラジオボタンは無効化し（選択肢はManual Boxのみ）、manualのボックスだけを描く
+- runの中間出力の表示は隠し、関連する表示も描画しない
+    - Depth Estimationタブ: 引き継ぎ元のrunのものをそのまま表示する
+    - PointCloudタブ: Raw LiDAR・LiDAR Ground・LiDAR Instances・Raw Depth・Depth Instancesチェックボックスと視点ボタンは残す。Filter Paramsエクスパンダー、Instance Pointsラジオボタン（保存値＝Distance Filterに固定）、Depth Instanceラジオボタン（LiDAR correctedに固定）、L-shape Filterチェックボックス、Camerasチェックボックス（全カメラ）は隠す
+    - Box Fittingタブ: Compare with GT・LiDAR Instances・Depth Instancesチェックボックスは残す。Convex-Hullチェックボックス、Depth Instanceラジオボタン（LiDAR correctedに固定）、Orientation Estimationチェックボックス、Hull Merge Diagnostics・Box-Orient Merge Diagnosticsエクスパンダーは隠す
+    - Track Smootherタブ: 元のrunの結果ではなく、最後のRerun Track Smootherの結果（`track_smoother_record`・`track_smoother_diagnostics`）を表示する
+        - Instance Colorラジオボタンの選択肢はLabel / Before Merge（Rerun前の`manual_track_id`。runのBox Mergedに当たる）/ Global Track（Rerun後の`manual_track_id`）とする
+        - Fitted BoxesのBefore Correctionは`motion_corrected`（動きに応じた補正の後・寸法補正の前。手修正の箱はその箱自体）、Final Boxは現在のmanualのボックス
+        - Rerunを一度も実行していなければ「Rerun Track Smoother を実行していません」と表示する。Rerunの後にmanualを変更していれば（`edited_at` > `track_smoother_ran_at`）、タブの上に「Rerun 後に編集されています（もう一度 Rerun すると更新されます）」と警告を表示する。Rerunの後に足した箱は記録が無いので表示しない
+    - Box on Camタブ: Instance Color / Instance textの選択肢以外は通常のrunと同様
+
 #### manual編集モード
 
 - manual編集モードに入った時点で、既存のDepth Boxfittingページのウィジェット（param_col、map_col、view_col、opt_colなど）は全て表示しないようにする
 - 編集結果は、推論runとは独立したmanual編集レコード（`box_fitting_manual_samples`・`box_fitting_manual_boxes`テーブル）に保存する（元の推論結果を残し、runの保持上限による自動削除の影響を受けないようにするため）。manual編集レコードは1シーンに1つのみとする
     - `box_fitting_manual_samples`: サンプルごとに1行。status（"auto-annotated" / "reviewed" / "approved"）と、引き継ぎ元のrun（`source_params_id`）を持つ
-    - `box_fitting_manual_boxes`: ボックスごとに1行。所属するsample（`box_fitting_manual_samples`の行）、トラックID（`manual_track_id`）、ラベル、ボックス（そのsampleの基準ego座標の`center_ego` / `size_wlh` / `yaw_ego`）、手修正フラグ（`manually_modified`。Rerun Track Smootherで補正しない印）、引き継ぎ元の`box_fittings`の行、および寸法補正・結合・Track Smootherに使う値（センサー原点、BEV凸包、点数、LiDARの実点数、LiDAR点を含むか）を持つ
+    - `box_fitting_manual_boxes`: ボックスごとに1行。所属するsample（`box_fitting_manual_samples`の行）、トラックID（`manual_track_id`）、ラベル、ボックス（そのsampleの基準ego座標の`center_ego` / `size_wlh` / `yaw_ego`）、手修正フラグ（`manually_modified`。Rerun Track Smootherで補正しない印）、引き継ぎ元の`box_fittings`の行、および寸法補正・結合・Track Smootherに使う値（センサー原点、BEV凸包、点数、LiDARの実点数、LiDAR点を含むか）を持つ。さらに以下を持つ
+        - `source_member_keys`: 引き継ぎ元のrunでこの箱にまとめられたインスタンスの鍵（`box_merged_track_id`、無ければ`global_track_id`、それも無ければ`<カメラ>:<track_id>`）のリスト。通常画面のmanual表示で、runの点群をmanualのトラックの色で描くために使う。Merge with Selectedで合体したら両方の鍵を持たせる（Add BBoxの箱は空）
+        - `track_smoother_record`: 最後のRerun Track Smootherの記録（`motion_correction`（推論runの`fit_metrics["motion_correction"]`と同じ形）と`motion_corrected`（寸法補正前のボックス））。通常画面のmanual表示のTrack Smootherタブで使う
+    - `box_fitting_manual_scenes`: シーンごとに1行。manualのボックスを最後に変更した日時（`edited_at`。`source='manual'`のアノテーションを作り直すたびに更新する）と、最後のRerun Track Smootherの日時・診断（`track_smoother_ran_at`・`track_smoother_diagnostics`。推論runの`track_smoother_diagnostics`と同じ形）を持つ
     - 点群・凸包の表示は、`source_params_id`のrunの保存値を読む。manualが参照しているrunは、runの保持上限による自動削除の対象から外す。「削除」ボタンで消す場合は「manual編集の点群表示に使われています」という警告をボタンの上に表示する（消した後もmanualのボックスは残る）
 - 「保存済みの推論結果」エクスパンダーには、manual編集レコードがあればrunに加えてラジオボタンの選択肢に含め、デフォルトの選択肢とする。選択に応じ、以下のようにmanual編集モードに入れるようにする（Detection2Dページと同じ規則）
     - manualのレコードを選択しているとき: 「manual編集」ボタンを設置し、これを押すと既存のmanualボックスを表示した状態でmanual編集モードに入る
@@ -570,6 +591,7 @@ manual編集モードは、以下のようなUIとする
                                 - XY: 両方の凸包をまとめ、そのyawの軸で囲む矩形
                                 - z: 下面は低い方、上面は高い方
                                 - 凸包を持たないボックス（Add BBoxで挿入したもの）は、ボックスの4隅を凸包とみなす
+                                - 合体した箱は、両方の`source_member_keys`を持たせる（manual表示で両方の点群を結合後のトラックの色で描くため）
                                 - 合体した行は点数が多い方を残して書き換え、もう一方は削除する（点数・LiDAR点数は合計、手修正フラグはどちらかに立っていれば立てる）
                             - ラベルは点数（全サンプルの合計）が多い方のトラックのものに、結合後のトラック全体を揃える（同数ならSelect for Mergeで選んだ方）
                             - 結合後のトラックIDは、Select for Mergeで選んだボックスのトラックのものとする
@@ -599,11 +621,40 @@ manual編集モードは、以下のようなUIとする
                             - 手修正のボックスは`_fixed`として渡し、平滑化・静止判定・結合の観測には使うが、位置・角度は書き換えない。手修正のボックスを含むglobal_trackは推論サーバーでは寸法補正をせず、webappで最後に手修正した箱（`updated_at`が最新）の寸法に揃える。トラックIDだけを付け替える手修正の箱は`updated_at`を更新しない（順番を崩さないため）
                             - パラメータ: Track Smootherは引き継ぎ元のrunの`box_fitting_params["track_smoother"]`（runが削除されているか、持たない古いrunならconfigのデフォルト値）、寸法補正はMergeと同じ。runでTrack Smootherを無効にしていても、明示的な再実行なので実施する
                             - センサー原点を持たない箱（Add BBoxで足したもの）は、観測ノイズの距離を自車（基準ego座標の原点）から測る
+                            - 結果の記録（ボックスごとの`track_smoother_record`と、シーンの`track_smoother_diagnostics`・`track_smoother_ran_at`）を保存し、通常画面のmanual表示のTrack Smootherタブに表示する
                             - 確認ダイアログは挟まず即座に実行し、更新したボックス数（中心1 cm・寸法1 mm・yaw 1e-4 rad以上の変化、またはトラックIDの変更）・結合したトラック数・手修正の寸法に揃えたトラック数をトーストで表示する
                             - 推論結果の最終ボックスに再実行しても元に戻るわけではない（静止トラックの角度補正は周囲の静止トラックの補正後の角度と比べ、移動トラックは補正後の位置で平滑化し直すため）。scene-0005では710個中16個のyawが変わった（多くは向きの意味が無いtraffic_cone）
                     - ラベル色の凡例
                 - バウンディングボックス編集モードのとき
                     - Depth Instancesチェックボックス: チェックしているときはLiDARとDepth点群両方を表示し、チェックしていないときはLiDAR点群のみを表示する
+
+##### manual編集結果の通常UIでの表示
+
+manual編集結果の通常UIでの表示は以下のようになります（通常runの結果を表示する場合との差を主に記載）
+
+- 「保存済みの推論結果」でmanualを選ぶと「このrunを表示」ボタンが押せるようにし、押すとmanual編集済みのボックスを以下のように表示
+- 点群は引き継ぎ元のrunのものをそのまま使う
+- Fitted Boxesラジオボタン: manual表示中はTrack Smootherタブ以外はこのラジオボタンを無効にし、常にmanual編集後のボックスを描く
+- Instance Colorラジオボタン: 選択肢をLabelとGlobal Track（= manual_track_id）だけとする。点群はmanualのトラックと対応が取れないので灰色で表示する
+- Instance textラジオボタン: 選択肢をLabelとGlobal Track（= manual_track_id）だけとする
+- 各タブごとに、通常runの場合と表示を以下のように変える
+    - Depth Estimationタブ: 引き継ぎ元のrunのものをそのまま表示
+    - PointCloudタブ
+        - 表示するウィジェット: Raw LiDARチェックボックス, LiDAR Groundチェックボックス, LiDAR Instancesチェックボックス, Raw Depthチェックボックス, Depth Instancesチェックボックス
+        - 隠すウィジェット: Filter Paramsエクスパンダー, Instance Pointsラジオボタン, Depth Instanceラジオボタン, L-shape Filterチェックボックス, Camerasチェックボックス
+            - これらのウィジェットの関連表示（L-shape Filterの平面など）も描画しない
+    - Box Fittingタブ
+        - 表示するウィジェット: Compare with GTチェックボックス, LiDAR Instancesチェックボックス, Depth Instancesチェックボックス
+        - 隠すウィジェット: Hull Mergeエクスパンダー, Box-Orient Mergeエクスパンダー, Convex-Hullチェックボックス, Depth Instanceラジオボタン, Orientation Estimationチェックボックス
+            - これらのウィジェットの関連表示（Convex-Hullの凸包など）も描画しない
+    - Track Smootherタブ
+        - 基本的には通常runの場合と同様のUIで、Rerun Track Smootherの結果を表示する
+        - Instance ColorラジオボタンのBox MergedはBefore Mergeに名前を変える
+        - Fitted BoxesラジオボタンでBefore Correctionを選択した際は、平滑化による補正（位置・角度）の後、寸法をそろえる前の箱を表示（通常runの場合と同じ意味）
+    - Box on Camタブ
+        - 上述のInstance Color / Instance textラジオボタンの選択肢以外は通常のrunと同様
+
+
 
 ### 5_Export.py
 - 自動生成した3Dアノテーション（またはGT）を、nuScenes devkitが読めるJSONテーブル群として出力する画面。実装は`app/services/nuscenes_export_service.py`（テーブルの組み立て）と`app/repositories/nuscenes_export.py`（対象行の取り出し）

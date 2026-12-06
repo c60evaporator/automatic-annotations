@@ -1041,6 +1041,12 @@ class BoxFittingManualBox(Base):
     has_lidar: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("0")
     )
+    # 引き継ぎ元の run で、この箱にまとめられたインスタンスの鍵（box_merged_track_id 等）。
+    # 点群をこの箱のトラックの色で描くために使う。Merge with Selected で合体したら合わせる
+    source_member_keys: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # 最後の Rerun Track Smoother の記録（Track Smoother タブの表示用）。
+    # {"motion_correction": {...}, "motion_corrected": {center_ego, size_wlh, yaw_ego}}
+    track_smoother_record: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -1052,3 +1058,25 @@ class BoxFittingManualBox(Base):
     manual_sample: Mapped["BoxFittingManualSample"] = relationship(
         back_populates="manual_boxes"
     )
+
+
+class BoxFittingManualScene(Base):
+    """manual 編集のシーン単位の状態（最後の編集日時と、Rerun Track Smoother の診断）."""
+    __tablename__ = "box_fitting_manual_scenes"
+    # Columns
+    id:         Mapped[str] = mapped_column(String, primary_key=True)
+    dataset_id: Mapped[str] = mapped_column(
+        ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    scene_token: Mapped[str] = mapped_column(
+        ForeignKey("scenes.token", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    # manual のボックスを最後に変更した日時（Rerun の結果が古いかの判定に使う）
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 最後に Rerun Track Smoother を実行した日時と、その診断（run の track_smoother_diagnostics と同じ形）
+    track_smoother_ran_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True)
+    track_smoother_diagnostics: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Relationships
+    dataset: Mapped["Dataset"] = relationship()
+    scene:   Mapped["Scene"]   = relationship()

@@ -11,6 +11,7 @@ source='manual' のアノテーションを作り直す（Export が読むのは
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 from collections import Counter, defaultdict
 from typing import Any
 
@@ -80,7 +81,7 @@ def _reference_ego_poses(frames: list[dict[str, Any]]) -> dict[str, dict[str, An
 
 # ── run からの作成 ────────────────────────────────────────────────────────────
 
-def _member_key(fit: dict[str, Any], channel: str) -> str:
+def member_key(fit: dict[str, Any], channel: str) -> str:
     """同じ最終ボックスにまとめられた行を束ねる鍵（ボックスの結合後のトラック）."""
     return str(fit.get("box_merged_track_id") or fit.get("global_track_id")
                or f"{channel}:{fit['track_id']}")
@@ -123,7 +124,7 @@ def _run_boxes_by_sample(
     members: dict[tuple[str, str], list[tuple[dict, dict]]] = defaultdict(list)
     for frame, fit in rows:
         if fit["status"] in _MEMBER_STATUSES:
-            members[(frame["sample_token"], _member_key(fit, frame["channel"]))].append(
+            members[(frame["sample_token"], member_key(fit, frame["channel"]))].append(
                 (frame, fit))
 
     boxes: dict[str, list[dict[str, Any]]] = {s["token"]: [] for s in samples}
@@ -133,7 +134,7 @@ def _run_boxes_by_sample(
                 and fit.get("center_ego") and fit.get("size_wlh")):
             continue
         sample_token = frame["sample_token"]
-        group = members.get((sample_token, _member_key(fit, frame["channel"]))) \
+        group = members.get((sample_token, member_key(fit, frame["channel"]))) \
             or [(frame, fit)]
 
         # 点数が最も多いカメラの位置を、基準 ego 座標でのセンサー原点にする
@@ -147,7 +148,7 @@ def _run_boxes_by_sample(
         hull = convex_hull_2d(np.asarray(hull_points, dtype=np.float64)).tolist() \
             if hull_points else None
 
-        track_id = str(fit.get("global_track_id") or _member_key(fit, frame["channel"]))
+        track_id = str(fit.get("global_track_id") or member_key(fit, frame["channel"]))
         # 同じ sample に同じトラックが 2 つあると編集の前提が崩れるので、別トラックにする
         track_count[(sample_token, track_id)] += 1
         if track_count[(sample_token, track_id)] > 1:
@@ -165,6 +166,7 @@ def _run_boxes_by_sample(
             "num_points": sum(_used_points(m) for _, m in group),
             "num_points_lidar": sum(int(m.get("num_points_lidar") or 0) for _, m in group),
             "has_lidar": any(int(m.get("num_points_lidar_kept") or 0) > 0 for _, m in group),
+            "source_member_keys": [member_key(fit, frame["channel"])],
         })
     return boxes
 
@@ -213,6 +215,28 @@ def summarize(dataset_id: str, scene_token: str) -> dict[str, Any]:
         "source_params_ids": sorted({s["source_params_id"] for s in samples
                                      if s["source_params_id"]}),
         "updated_at": max((s["updated_at"] for s in samples), default=None),
+    }
+
+
+def view_state(dataset_id: str, scene_token: str) -> dict[str, Any]:
+    """通常画面で manual を表示するための状態.
+
+    Returns:
+        ``{"source_params_id"（点群を読む run。sample が最も多く参照しているもの）,
+        "track_smoother_ran_at", "track_smoother_diagnostics",
+        "track_smoother_stale"（Rerun より後に編集があったか）}``
+    """
+    with read_only_session() as session:
+        repo = DepthBoxFittingManualRepository(session)
+        samples = repo.list_samples(dataset_id, scene_token)
+        state = repo.get_scene_state(dataset_id, scene_token) or {}
+    sources = Counter(s["source_params_id"] for s in samples if s["source_params_id"])
+    ran_at, edited_at = state.get("track_smoother_ran_at"), state.get("edited_at")
+    return {
+        "source_params_id": sources.most_common(1)[0][0] if sources else None,
+        "track_smoother_ran_at": ran_at,
+        "track_smoother_diagnostics": state.get("track_smoother_diagnostics"),
+        "track_smoother_stale": bool(ran_at and edited_at and edited_at > ran_at),
     }
 
 
@@ -281,6 +305,13 @@ def default_box(label: str, sample_boxes: list[dict[str, Any]]) -> dict[str, Any
         "size_wlh": [float(width), float(length), float(height)],
         "yaw_ego": 0.0,
     }
+
+
+def box_geometry(box: dict[str, Any]) -> dict[str, Any]:
+    """ボックスの形だけを取り出す."""
+    return {"center_ego": [float(v) for v in box["center_ego"]],
+            "size_wlh": [float(v) for v in box["size_wlh"]],
+            "yaw_ego": float(box.get("yaw_ego") or 0.0)}
 
 
 def _resize_like(box: dict[str, Any], size_wlh: list[float]) -> dict[str, Any]:
@@ -591,6 +622,9 @@ def merge_tracks(
                 "num_points_lidar": sum(int(b.get("num_points_lidar") or 0) for b in boxes),
                 "has_lidar": any(b.get("has_lidar") for b in boxes),
                 "manually_modified": any(b.get("manually_modified") for b in boxes),
+                # 点群の色分けのため、合体したどちらの点群もこの箱に属させる
+                "source_member_keys": sorted({k for b in boxes
+                                              for k in (b.get("source_member_keys") or [])}),
             })
             removed += [b["id"] for b in boxes if b["id"] != primary["id"]]
 
@@ -614,7 +648,8 @@ def merge_tracks(
                 "size_wlh": [round(float(v), 3) for v in box["size_wlh"]],
                 "yaw_ego": float(box["yaw_ego"]),
                 **{k: box[k] for k in ("hull_xy", "num_points", "num_points_lidar",
-                                       "has_lidar", "manually_modified") if k in box},
+                                       "has_lidar", "manually_modified", "source_member_keys")
+                   if k in box},
             })
         _materialize(session, dataset_id, scene_token)
     logger.info("merged boxfitting manual track %s into %s: %d boxes (%d combined, size=%s)",
@@ -707,6 +742,7 @@ def rerun_track_smoother(dataset_id: str, scene_token: str) -> dict[str, Any]:
 
     by_id = {b["id"]: b for b in boxes}
     updated: dict[str, dict[str, Any]] = {}
+    records: dict[str, dict[str, Any]] = {}
     for box_id, r in results.items():
         box = by_id[box_id]
         if box.get("manually_modified"):
@@ -715,6 +751,12 @@ def rerun_track_smoother(dataset_id: str, scene_token: str) -> dict[str, Any]:
             updated[box_id] = {**box, "manual_track_id": r["global_track_id"],
                                "center_ego": r["center_ego"], "size_wlh": r["size_wlh"],
                                "yaw_ego": r["yaw_ego"]}
+        # Track Smoother タブの表示用（推論パイプラインの fit_metrics と同じ形）
+        records[box_id] = {
+            "motion_correction": r.get("motion_correction"),
+            "motion_corrected": (box_geometry(box) if box.get("manually_modified")
+                                 else r.get("motion_corrected")),
+        }
 
     # 手修正のボックスを含むトラックは、最後に手修正した箱の寸法に揃える
     tracks: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -746,17 +788,22 @@ def rerun_track_smoother(dataset_id: str, scene_token: str) -> dict[str, Any]:
         repo = DepthBoxFittingManualRepository(session)
         for box_id, box in updated.items():
             if box.get("manually_modified"):
-                if box["manual_track_id"] != by_id[box_id]["manual_track_id"]:
-                    repo.update_box(box_id, {"manual_track_id": box["manual_track_id"]},
-                                    touch=False)
+                repo.update_box(box_id, {"manual_track_id": box["manual_track_id"],
+                                         "track_smoother_record": records[box_id]},
+                                touch=False)
                 continue
             repo.update_box(box_id, {
                 "manual_track_id": box["manual_track_id"],
                 "center_ego": [round(float(v), 3) for v in box["center_ego"]],
                 "size_wlh": [round(float(v), 3) for v in box["size_wlh"]],
                 "yaw_ego": round(float(box["yaw_ego"]), 5),
+                "track_smoother_record": records[box_id],
             })
         _materialize(session, dataset_id, scene_token)
+        # 編集日時（_materialize で記録）より後にする。これより後の編集で結果が古くなる
+        repo.update_scene_state(
+            dataset_id, scene_token, track_smoother_ran_at=datetime.now(timezone.utc),
+            track_smoother_diagnostics=response.get("diagnostics") or {})
 
     stats = {
         "num_boxes": len(updated),
@@ -790,6 +837,8 @@ def _materialize(session, dataset_id: str, scene_token: str) -> int:
     ボックスは sample の基準 ego 座標なので、基準 ego 姿勢で global へ移す。
     """
     repo = DepthBoxFittingManualRepository(session)
+    # ボックスを変える操作はすべてここを通るので、編集日時もここで記録する
+    repo.touch_scene(dataset_id, scene_token)
     repo.delete_manual_annotations(scene_token)
     boxes_by_sample = repo.list_boxes(dataset_id, scene_token)
     if not any(boxes_by_sample.values()):

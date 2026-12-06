@@ -63,6 +63,7 @@ from app.streamlit.components.instance_tracking_viewer import (
     COLOR_MODE_TRACK,
     COLOR_MODES,
     INSTANCE_TEXT_MODES,
+    TEXT_MODE_LABEL,
     TEXT_MODE_NONE,
     TEXT_MODE_TRACK,
     color_for_track,
@@ -71,6 +72,9 @@ from app.streamlit.components.instance_tracking_viewer import (
 )
 from app.streamlit.components.box3d_viewer import (
     BOX3D_TEXT_MODES,
+    COLOR_MODE_BOX_MERGED,
+    COLOR_MODE_GLOBAL,
+    TEXT_MODE_GLOBAL,
     TRACK_KEY_MODES,
     track_key_of,
     box_corner_in_fov,
@@ -134,6 +138,7 @@ RESULTS = S.BOXFIT_RESULTS
 PARTIAL_SINCE = S.BOXFIT_PARTIAL_SINCE
 SAVED_JOB_ID = S.BOXFIT_SAVED_JOB_ID
 VIEW_RUN_ID = S.BOXFIT_VIEW_RUN_ID
+VIEW_MANUAL = S.BOXFIT_VIEW_MANUAL
 
 st.session_state.setdefault(PARTIAL_SINCE, 0)
 st.session_state.setdefault(RESULTS, {"depth": [], "lidar": [], "box": []})
@@ -144,6 +149,12 @@ OPT_MASK_COLOR, W_MASK_COLOR = "boxfit_mask_color", "_w_boxfit_mask_color"
 OPT_INST_TEXT, W_INST_TEXT = "boxfit_inst_text", "_w_boxfit_inst_text"
 OPT_PC_COLOR, W_PC_COLOR = "boxfit_pc_color", "_w_boxfit_pc_color"
 OPT_PC_POINTS, W_PC_POINTS = "boxfit_pc_points", "_w_boxfit_pc_points"
+# manual 表示中の Instance Color / Instance text（選択肢が違うので run 表示とは別に持つ）
+OPT_PC_COLOR_M, W_PC_COLOR_M = "boxfit_pc_color_manual", "_w_boxfit_pc_color_manual"
+OPT_BF_COLOR_M, W_BF_COLOR_M = "boxfit_bf_color_manual", "_w_boxfit_bf_color_manual"
+OPT_TS_COLOR_M, W_TS_COLOR_M = "boxfit_ts_color_manual", "_w_boxfit_ts_color_manual"
+OPT_CAM_COLOR_M, W_CAM_COLOR_M = "boxfit_cam_color_manual", "_w_boxfit_cam_color_manual"
+OPT_CAM_TEXT_M, W_CAM_TEXT_M = "boxfit_cam_text_manual", "_w_boxfit_cam_text_manual"
 # 点群ビューの視点。ボタンで切り替え、押すたびに版番号を進めて
 # Plotly 側の uirevision を変える（同じ値のままだと視点が更新されない）
 PC_VIEW = "boxfit_pc_view"
@@ -269,6 +280,8 @@ _track_key = track_key_of
 
 def instance_color(item: dict, color_mode: str) -> str:
     """インスタンスの表示色を決める（3D ボックスと点群で共通）."""
+    if item.get("label") == MANUAL_NO_BOX:
+        return MANUAL_NO_BOX_COLOR
     if color_mode in TRACK_KEY_MODES:
         return color_for_track(_track_key(item, color_mode))
     if color_mode == COLOR_MODE_TRACK:
@@ -283,6 +296,77 @@ def instance_legend_key(item: dict, color_mode: str) -> str:
     if color_mode == COLOR_MODE_TRACK:
         return str(item.get("track_id", ""))
     return str(item.get("label", ""))
+
+
+# ── manual の表示 ─────────────────────────────────────────────────────────────
+# manual 表示中の Instance Color / Instance text の選択肢（Global Track = manual_track_id）
+MANUAL_COLOR_MODES = (COLOR_MODE_LABEL, COLOR_MODE_GLOBAL)
+MANUAL_TEXT_MODES = (TEXT_MODE_NONE, TEXT_MODE_LABEL, TEXT_MODE_GLOBAL)
+# manual のどのボックスにも属さない点群（削除した箱・Add BBox の箱の点群）の印と色
+MANUAL_NO_BOX = "(manual box なし)"
+MANUAL_NO_BOX_COLOR = "#B0B0B0"
+MANUAL_COLOR_HELP = ("Global Track は manual のトラック（manual_track_id）。点群は、"
+                     "それをまとめた manual のボックスのトラック・ラベルで色分けする"
+                     "（どのボックスにも属さない点群は灰色）")
+# manual 表示中の Fitted Boxes（無効化したラジオボタンに出す唯一の選択肢）
+FITTED_BOX_MANUAL = "Manual Box"
+
+
+def manual_fit_items(boxes: list[dict]) -> list[dict]:
+    """manual のボックスを、Box Fitting の行と同じ形にする（各タブの描画をそのまま使うため）.
+
+    トラック ID はすべて manual_track_id。box_merged_track_id には、最後の
+    Rerun Track Smoother の前のトラック（Track Smoother タブの Before Merge）を入れる。
+    fit_metrics には Rerun の記録（motion_correction・motion_corrected）を入れる。
+    """
+    items = []
+    for b in boxes:
+        record = b.get("track_smoother_record") or {}
+        motion = record.get("motion_correction")
+        track_id = str(b["manual_track_id"])
+        items.append({
+            "id": b["id"], "label": b["label"], "sample_token": b["sample_token"],
+            "track_id": track_id, "global_track_id": track_id,
+            "hull_merged_track_id": track_id,
+            "box_merged_track_id": str(motion["box_merged_track_id"]) if motion else track_id,
+            "center_ego": b["center_ego"], "size_wlh": b["size_wlh"],
+            "yaw_ego": b.get("yaw_ego") or 0.0,
+            "is_primary": True, "status": "fitted", "hull_xy": b.get("hull_xy"),
+            "fit_metrics": ({"motion_correction": motion,
+                             "motion_corrected": record.get("motion_corrected")}
+                            if motion else {}),
+        })
+    return items
+
+
+def assign_manual_tracks(fits: list[dict], sample_boxes: list[dict],
+                         channel_of: dict[str, str]) -> list[dict]:
+    """run の行（点群）を、それをまとめた manual の箱のトラック・ラベルに付け替える.
+
+    manual の箱が持つ引き継ぎ元の鍵（source_member_keys。Merge で合体したら両方）で
+    対応を取る。どの箱にも属さない行は MANUAL_NO_BOX（灰色）にする。
+    元の dict は書き換えない（キャッシュを共有しているため）。
+    """
+    def key_of(fit: dict) -> str:
+        return manual_svc.member_key(fit, channel_of.get(fit["sample_data_token"], ""))
+
+    fit_by_id = {f["id"]: f for f in fits}
+    owner: dict[str, dict] = {}
+    for b in sample_boxes:
+        keys = b.get("source_member_keys")
+        if keys is None and b.get("source_box_fitting_id") in fit_by_id:
+            # 鍵を記録する前に作った manual は、引き継ぎ元の代表行から鍵を求める
+            keys = [key_of(fit_by_id[b["source_box_fitting_id"]])]
+        for key in keys or []:
+            owner[str(key)] = b
+    out = []
+    for f in fits:
+        b = owner.get(key_of(f))
+        track_id = str(b["manual_track_id"]) if b else MANUAL_NO_BOX
+        out.append({**f, "label": b["label"] if b else MANUAL_NO_BOX,
+                    "track_id": track_id, "global_track_id": track_id,
+                    "hull_merged_track_id": track_id, "box_merged_track_id": track_id})
+    return out
 
 
 def _merged_pairs_text(pairs: list[dict] | None) -> str:
@@ -582,11 +666,9 @@ def fitted_box_at(item: dict, stage: str) -> dict | None:
     """指定した補正段階のボックス {center_ego, size_wlh, yaw_ego} を返す.
 
     途中段階を記録していない古い run では None。
-    手修正したボックスは手修正後の値（Final Box）しか意味を持たないので、
-    どの段階でも最終的なボックスを返す
     """
     key = FITTED_BOX_METRICS_KEY.get(stage)
-    if key is None or item.get("manually_modified"):
+    if key is None:
         return {"center_ego": item["center_ego"], "size_wlh": item["size_wlh"],
                 "yaw_ego": item.get("yaw_ego") or 0.0}
     box = (item.get("fit_metrics") or {}).get(key)
@@ -626,6 +708,8 @@ POINTS_COLUMNS = {
 if VIEW_RUN_ID not in st.session_state:
     run_id, _reason = resolve_display_run(dataset_id, scene_token)
     st.session_state[VIEW_RUN_ID] = run_id
+    # manual があれば最初は manual を表示する（Detection2D ページと同じ）
+    st.session_state[VIEW_MANUAL] = manual_svc.has_manual(dataset_id, scene_token)
 
 tracking_runs = list_input_tracking_runs(dataset_id, scene_token)
 if not tracking_runs:
@@ -1584,6 +1668,7 @@ def _save_completed_job(job: dict) -> None:
         return
 
     st.session_state[VIEW_RUN_ID] = params_id
+    st.session_state[VIEW_MANUAL] = False
     st.session_state.pop(PENDING_RUN, None)
     clear_caches()
     if created:
@@ -1752,6 +1837,8 @@ MANUAL_OPTION = "__manual__"
 
 def _enter_manual_mode() -> None:
     st.session_state[S.BOXFIT_MANUAL_MODE] = True
+    # 編集を終えて戻ったときは、各タブに manual を表示する
+    st.session_state[VIEW_MANUAL] = True
     st.session_state.pop(S.BOXFIT_MANUAL_EDIT, None)
     st.session_state.pop(S.BOXFIT_MANUAL_SELECTED, None)
 
@@ -1764,20 +1851,22 @@ with param_col:
         n_items = len(runs) + (1 if has_manual else 0)
         with st.expander(f"保存済みの推論結果（{n_items} 件）", expanded=False):
             current = st.session_state.get(VIEW_RUN_ID)
+            viewing_manual = bool(st.session_state.get(VIEW_MANUAL)) and has_manual
 
             def _manual_label() -> str:
                 by = manual_summary["by_status"]
                 updated = manual_summary["updated_at"]
                 updated_s = f"  更新 {updated.strftime('%m-%d %H:%M:%S')}" if updated else ""
                 # manual は run と別物なので、色と絵文字で目立たせる
-                return (f":orange-background[**✏️ manual編集**]  "
+                mark = "★ " if viewing_manual else ""
+                return (f"{mark}:orange-background[**✏️ manual編集**]  "
                         f"{manual_summary['nbr_samples']} samples / "
                         f"{manual_summary['nbr_boxes']} boxes  "
                         f"reviewed {by.get('reviewed', 0) + by.get('approved', 0)}"
                         f"/{manual_summary['nbr_samples']}{updated_s}")
 
             def _run_label(run: dict) -> str:
-                mark = "★ " if run["id"] == current else ""
+                mark = "★ " if run["id"] == current and not viewing_manual else ""
                 refs = " / manual参照" if run["nbr_manual_samples"] else ""
                 return (f"{mark}{run['started_at'].strftime('%m-%d %H:%M:%S')}  "
                         f"[{run['status']}]  {run['nbr_fitted']}/{run['nbr_box_fittings']} fitted  "
@@ -1807,9 +1896,16 @@ with param_col:
             running = bool(st.session_state.get(JOB_ID))
             show_col, manual_col, delete_col = st.columns(3)
             with show_col:
-                if target is not None and st.button(
-                        "この run を表示", width="content", disabled=selected_run == current):
-                    st.session_state[VIEW_RUN_ID] = selected_run
+                # manual を選んでいれば、各タブに manual のボックスを表示する
+                # （点群は manual の引き継ぎ元の run のもの）
+                shown = viewing_manual if selected_is_manual else (
+                    not viewing_manual and selected_run == current)
+                if st.button("この run を表示", width="content", disabled=shown):
+                    if selected_is_manual:
+                        st.session_state[VIEW_MANUAL] = True
+                    else:
+                        st.session_state[VIEW_RUN_ID] = selected_run
+                        st.session_state[VIEW_MANUAL] = False
                     st.rerun()
             with manual_col:
                 # manual 編集には、manual を選んでいるとき、または
@@ -1881,6 +1977,18 @@ st.divider()
 view_run_id = st.session_state.get(VIEW_RUN_ID)
 selected_sample = samples[selected_sample_idx]
 
+# manual を表示するときは、ボックスを manual から、点群を manual の引き継ぎ元の run から読む
+view_manual = (bool(st.session_state.get(VIEW_MANUAL))
+               and manual_svc.has_manual(dataset_id, scene_token))
+manual_state: dict = {}
+manual_boxes_by_sample: dict[str, list[dict]] = {}
+if view_manual:
+    manual_state = manual_svc.view_state(dataset_id, scene_token)
+    view_run_id = manual_state["source_params_id"]
+    manual_boxes_by_sample = manual_svc.load_boxes(dataset_id, scene_token)
+manual_sample_boxes = manual_boxes_by_sample.get(selected_sample["token"], [])
+manual_items = manual_fit_items(manual_sample_boxes)
+
 depth_info = load_depth_estimations(view_run_id) if view_run_id else {}
 lidar_info = load_lidar_pointclouds(view_run_id) if view_run_id else {}
 
@@ -1891,6 +1999,7 @@ frames = [
 ]
 frames_by_channel = {f["channel"]: f for f in frames}
 frame_tokens = tuple(f["token"] for f in frames)
+channel_of_frame = {f["token"]: f["channel"] for f in frames}
 
 # 基準センサーの ego_pose。パイプラインが点群を揃えている座標系はこれ。
 # 表示でも同じ基準に揃えないと、カメラごとの時刻差ぶん（自車 10 m/s・
@@ -1903,6 +2012,10 @@ reference_ego_pose = next(
     ),
     None,
 )
+
+if view_manual:
+    st.info("✏️ manual のボックスを表示しています（点群・深度は manual の引き継ぎ元の run のもの）"
+            + ("" if view_run_id else "。引き継ぎ元の run が削除されているため、点群は表示しません"))
 
 (depth_tab_view, pointcloud_tab_view, fitting_tab_view, smoother_tab_view,
  cam_tab_view) = st.tabs(
@@ -2092,7 +2205,8 @@ with pointcloud_tab_view:
             if st.session_state.get(_key) not in (None, *POINTS_MODES):
                 st.session_state.pop(_key, None)
         S.init_sticky(W_PC_POINTS, OPT_PC_POINTS, POINTS_MODE_FINAL)
-        points_mode = st.radio(
+        # manual 表示中は run の途中段階を出さない（保存値＝当てはめに使った点群、補正後）
+        points_mode = POINTS_MODE_FINAL if view_manual else st.radio(
             "Instance Points", POINTS_MODES, key=W_PC_POINTS,
             on_change=S.sync_sticky, args=(W_PC_POINTS, OPT_PC_POINTS),
             help=("外れ値除去（ROR / DBSCAN）・L 字フィルタ・距離フィルタの"
@@ -2103,7 +2217,7 @@ with pointcloud_tab_view:
         )
 
         S.init_sticky(W_PC_DEPTH_INST, OPT_PC_DEPTH_INST, DEPTH_INSTANCE_CORRECTED)
-        depth_instance_mode = st.radio(
+        depth_instance_mode = DEPTH_INSTANCE_CORRECTED if view_manual else st.radio(
             "Depth Instance", DEPTH_INSTANCE_MODES, key=W_PC_DEPTH_INST,
             on_change=S.sync_sticky, args=(W_PC_DEPTH_INST, OPT_PC_DEPTH_INST),
             help=("深度点群を補正前（raw）と、LiDAR を基準に補正した後"
@@ -2111,7 +2225,7 @@ with pointcloud_tab_view:
                   "補正できなかったインスタンスは補正前で表示する"),
         )
 
-        show_lshape = st.checkbox(
+        show_lshape = False if view_manual else st.checkbox(
             "L-shape Filter", value=False, key="_w_pc_lshape",
             help=("L 字フィルタの途中経過を重ねる。赤い × / ＋ が手前輪郭の点"
                   "（深度 / LiDAR）、半透明の面が検出した L 字（車両の手前 2 面）。"
@@ -2121,27 +2235,44 @@ with pointcloud_tab_view:
                   "Depth Instance=raw だと点群と少しずれて見える"),
         )
 
-        S.init_sticky(W_PC_FITTED, OPT_PC_FITTED, FITTED_BOX_FINAL)
-        pc_fitted_stage = st.radio(
-            "Fitted Boxes", (FITTED_BOX_NONE, *FITTED_BOX_STAGES), key=W_PC_FITTED,
-            on_change=S.sync_sticky, args=(W_PC_FITTED, OPT_PC_FITTED),
-            help=("Box Fitting で推定した 3D ボックスを点群に重ねる。"
-                  "色は Instance Color の指定に従う。" + FITTED_BOX_HELP),
-        )
+        if view_manual:
+            pc_fitted_stage = st.radio(
+                "Fitted Boxes", (FITTED_BOX_MANUAL,), key="_w_pc_fitted_manual",
+                disabled=True, help="manual 表示中は manual のボックスを重ねる")
+        else:
+            S.init_sticky(W_PC_FITTED, OPT_PC_FITTED, FITTED_BOX_FINAL)
+            pc_fitted_stage = st.radio(
+                "Fitted Boxes", (FITTED_BOX_NONE, *FITTED_BOX_STAGES), key=W_PC_FITTED,
+                on_change=S.sync_sticky, args=(W_PC_FITTED, OPT_PC_FITTED),
+                help=("Box Fitting で推定した 3D ボックスを点群に重ねる。"
+                      "色は Instance Color の指定に従う。" + FITTED_BOX_HELP),
+            )
         show_fitted_boxes = pc_fitted_stage != FITTED_BOX_NONE
 
-        S.init_sticky(W_PC_COLOR, OPT_PC_COLOR, COLOR_MODE_LABEL)
-        pc_color_mode = st.radio(
-            "Instance Color", BOXFIT_COLOR_MODES, key=W_PC_COLOR,
-            on_change=S.sync_sticky, args=(W_PC_COLOR, OPT_PC_COLOR),
-        )
+        if view_manual:
+            S.init_sticky(W_PC_COLOR_M, OPT_PC_COLOR_M, COLOR_MODE_LABEL)
+            pc_color_mode = st.radio(
+                "Instance Color", MANUAL_COLOR_MODES, key=W_PC_COLOR_M,
+                on_change=S.sync_sticky, args=(W_PC_COLOR_M, OPT_PC_COLOR_M),
+                help=MANUAL_COLOR_HELP,
+            )
+        else:
+            S.init_sticky(W_PC_COLOR, OPT_PC_COLOR, COLOR_MODE_LABEL)
+            pc_color_mode = st.radio(
+                "Instance Color", BOXFIT_COLOR_MODES, key=W_PC_COLOR,
+                on_change=S.sync_sticky, args=(W_PC_COLOR, OPT_PC_COLOR),
+            )
 
-        st.markdown("**Cameras**")
-        enabled_channels = {
-            sensor["channel"] for sensor in cam_sensors
-            if st.checkbox(sensor["channel"], value=True,
-                           key=f"_w_pc_cam_{sensor['channel']}")
-        }
+        if view_manual:
+            # manual のボックスはカメラに属さないので、全カメラの点群を出す
+            enabled_channels = {sensor["channel"] for sensor in cam_sensors}
+        else:
+            st.markdown("**Cameras**")
+            enabled_channels = {
+                sensor["channel"] for sensor in cam_sensors
+                if st.checkbox(sensor["channel"], value=True,
+                               key=f"_w_pc_cam_{sensor['channel']}")
+            }
 
 
     raw_lidar_points = ground_points = raw_depth_points = None
@@ -2190,7 +2321,9 @@ with pointcloud_tab_view:
             tokens = tuple(
                 f["token"] for f in frames if f["channel"] in enabled_channels
             )
-            refilter_params = st.session_state.get(PC_REFILTER_PARAMS)
+            # manual 表示中は再フィルタの結果を使わない（Filter Params を出さないため）
+            refilter_params = (None if view_manual
+                               else st.session_state.get(PC_REFILTER_PARAMS))
             if (not refilter_params and run_info
                     and points_mode != POINTS_MODE_FINAL):
                 # 途中段階は保存していないので、推論時と同じパラメータで
@@ -2312,6 +2445,9 @@ with pointcloud_tab_view:
                     depth_key = "_depth_display"
                 refilter_summary = None
                 box_source = fittings
+                if view_manual:
+                    # 点群を、それをまとめた manual の箱のトラック・ラベルで色分けする
+                    flat = assign_manual_tracks(flat, manual_sample_boxes, channel_of_frame)
 
             if show_lshape:
                 # 推論時の記録（DB）または Apply の結果のどちらでも、
@@ -2346,7 +2482,7 @@ with pointcloud_tab_view:
                         pc_color_mode),
                 )
 
-            if show_fitted_boxes:
+            if show_fitted_boxes and not view_manual:
                 for fit in (f for items_ in box_source.values() for f in items_):
                     if not has_box(fit):
                         continue
@@ -2365,6 +2501,14 @@ with pointcloud_tab_view:
                         "size_wlh": box["size_wlh"],
                         "yaw": box["yaw_ego"],
                     })
+
+    if view_manual:
+        # manual のボックス（点群が無くても描く）
+        fitted_boxes = [{
+            "key": f"{item['label']}#{item['track_id']}",
+            "color": instance_color(item, pc_color_mode),
+            "center": item["center_ego"], "size_wlh": item["size_wlh"], "yaw": item["yaw_ego"],
+        } for item in manual_items]
 
     with view_col:
         # 視点ボタン。既定は Global View（global 座標に対して向きが固定）
@@ -2398,244 +2542,246 @@ with pointcloud_tab_view:
         # 作り直して即座に効果を確認する。
         # Plotly の真上に置くのは、Apply の前後で点群の変化を
         # 目線を動かさずに見比べられるようにするため
-        with st.expander("Filter Params", expanded=False):
-            run_depth = (run_info or {}).get("depth_params") or {}
-            run_lidar = (run_info or {}).get("lidar_params") or {}
-            # run を切り替えたら既定値も切り替わるよう、key に run を含める
-            prefix = f"_w_refilter_{view_run_id}"
+        # manual 表示中は run の点群を作り直さない
+        if not view_manual:
+            with st.expander("Filter Params", expanded=False):
+                run_depth = (run_info or {}).get("depth_params") or {}
+                run_lidar = (run_info or {}).get("lidar_params") or {}
+                # run を切り替えたら既定値も切り替わるよう、key に run を含める
+                prefix = f"_w_refilter_{view_run_id}"
 
-            def _slider(label, key, low, high, default, step):
-                return st.slider(
-                    label, low, high, value=default, step=step,
-                    key=f"{prefix}_{key}",
+                def _slider(label, key, low, high, default, step):
+                    return st.slider(
+                        label, low, high, value=default, step=step,
+                        key=f"{prefix}_{key}",
+                    )
+
+                st.markdown("**LiDAR**")
+                lidar_cols = st.columns(4)
+                with lidar_cols[0]:
+                    lidar_ror_nb_new = _slider(
+                        "ROR nb_points", "l_ror_nb", 1,
+                        settings.LIDAR_ROR_NB_POINTS_MAX,
+                        int(run_lidar.get("ror_nb_points",
+                                          settings.LIDAR_ROR_NB_POINTS_DEFAULT)), 1)
+                with lidar_cols[1]:
+                    lidar_ror_radius_new = _slider(
+                        "ROR Radius", "l_ror_r", 0.1,
+                        settings.LIDAR_ROR_RADIUS_MAX,
+                        float(run_lidar.get("ror_radius",
+                                            settings.LIDAR_ROR_RADIUS_DEFAULT)), 0.1)
+                with lidar_cols[2]:
+                    lidar_eps_new = _slider(
+                        "DBSCAN eps", "l_eps", 0.1,
+                        settings.LIDAR_DBSCAN_EPS_MAX,
+                        float(run_lidar.get("dbscan_eps",
+                                            settings.LIDAR_DBSCAN_EPS_DEFAULT)), 0.1)
+                with lidar_cols[3]:
+                    lidar_min_new = _slider(
+                        "DBSCAN min_samples", "l_min", 2,
+                        settings.LIDAR_DBSCAN_MIN_SAMPLES_MAX,
+                        int(run_lidar.get("dbscan_min_samples",
+                                          settings.LIDAR_DBSCAN_MIN_SAMPLES_DEFAULT)), 1)
+
+                st.markdown("**Depth**")
+                depth_cols = st.columns(4)
+                with depth_cols[0]:
+                    depth_ror_nb_new = _slider(
+                        "ROR nb_points", "d_ror_nb", 1,
+                        settings.DEPTH_ROR_NB_POINTS_MAX,
+                        int(run_depth.get("ror_nb_points",
+                                          settings.DEPTH_ROR_NB_POINTS_DEFAULT)), 1)
+                with depth_cols[1]:
+                    depth_ror_radius_new = _slider(
+                        "ROR Radius", "d_ror_r", 0.1,
+                        settings.DEPTH_ROR_RADIUS_MAX,
+                        float(run_depth.get("ror_radius",
+                                            settings.DEPTH_ROR_RADIUS_DEFAULT)), 0.1)
+                with depth_cols[2]:
+                    depth_eps_new = _slider(
+                        "DBSCAN eps", "d_eps", 0.1,
+                        settings.DEPTH_DBSCAN_EPS_MAX,
+                        float(run_depth.get("dbscan_eps",
+                                            settings.DEPTH_DBSCAN_EPS_DEFAULT)), 0.1)
+                with depth_cols[3]:
+                    depth_min_new = _slider(
+                        "DBSCAN min_samples", "d_min", 2,
+                        settings.DEPTH_DBSCAN_MIN_SAMPLES_MAX,
+                        int(run_depth.get("dbscan_min_samples",
+                                          settings.DEPTH_DBSCAN_MIN_SAMPLES_DEFAULT)), 1)
+                st.markdown("**L-shape Filter**")
+                run_lshape = (
+                    ((run_info or {}).get("box_fitting_params") or {}).get("lshape") or {}
                 )
+                lshape_on_new = st.checkbox(
+                    "Enable L-shape Filter",
+                    # L 字の設定が無い run（導入前）は無効から始める
+                    value=bool(run_lshape.get("enabled", False)),
+                    key=f"{prefix}_lshape_enabled",
+                )
+                common_cols = st.columns(4)
+                with common_cols[0]:
+                    lshape_band_new = _slider(
+                        "Support Band [m]", "ls_band", 0.05,
+                        settings.LSHAPE_SUPPORT_BAND_MAX,
+                        float(run_lshape.get("support_band",
+                                             settings.LSHAPE_SUPPORT_BAND_DEFAULT)), 0.05)
+                with common_cols[1]:
+                    lshape_violation_new = _slider(
+                        "Violation Weight", "ls_violation", 0.0,
+                        settings.LSHAPE_VIOLATION_WEIGHT_MAX,
+                        float(run_lshape.get("violation_weight",
+                                             settings.LSHAPE_VIOLATION_WEIGHT_DEFAULT)), 0.25)
+                st.caption("Depth")
+                ld_cols = st.columns(4)
+                with ld_cols[0]:
+                    d_lbin_new = _slider(
+                        "Azimuth Bin [deg]", "d_lbin", 0.1, 5.0,
+                        float(run_depth.get("lshape_bin_deg",
+                                            settings.DEPTH_LSHAPE_BIN_DEG_DEFAULT)), 0.1)
+                with ld_cols[1]:
+                    d_lq_new = _slider(
+                        "Near Quantile [%]", "d_lq", 0.0, 50.0,
+                        float(run_depth.get("lshape_quantile",
+                                            settings.DEPTH_LSHAPE_QUANTILE_DEFAULT)), 1.0)
+                with ld_cols[2]:
+                    d_lmin_new = _slider(
+                        "Margin Min [m]", "d_lmin", 0.05, 2.0,
+                        float(run_depth.get("lshape_margin_min",
+                                            settings.DEPTH_LSHAPE_MARGIN_MIN_DEFAULT)), 0.05)
+                with ld_cols[3]:
+                    d_lratio_new = _slider(
+                        "Margin Ratio", "d_lratio", 0.0, 0.2,
+                        float(run_depth.get("lshape_margin_ratio",
+                                            settings.DEPTH_LSHAPE_MARGIN_RATIO_DEFAULT)), 0.01)
+                st.caption("LiDAR")
+                ll_cols = st.columns(4)
+                with ll_cols[0]:
+                    l_lbin_new = _slider(
+                        "Azimuth Bin [deg]", "l_lbin", 0.1, 5.0,
+                        float(run_lidar.get("lshape_bin_deg",
+                                            settings.LIDAR_LSHAPE_BIN_DEG_DEFAULT)), 0.1)
+                with ll_cols[1]:
+                    l_lq_new = _slider(
+                        "Near Quantile [%]", "l_lq", 0.0, 50.0,
+                        float(run_lidar.get("lshape_quantile",
+                                            settings.LIDAR_LSHAPE_QUANTILE_DEFAULT)), 1.0)
+                with ll_cols[2]:
+                    l_lmargin_new = _slider(
+                        "Margin [m]", "l_lmargin", 0.05, 2.0,
+                        float(run_lidar.get("lshape_margin",
+                                            settings.LIDAR_LSHAPE_MARGIN_DEFAULT)), 0.05)
+                st.markdown("**Distance Filter**")
+                run_distance = (
+                    ((run_info or {}).get("box_fitting_params") or {})
+                    .get("distance_filter") or {}
+                )
+                # 方式は run の値（導入前・旧方式の run は config の値で試せるようにする）
+                distance_methods = dict(
+                    run_distance.get("methods") or settings.DISTANCE_FILTER_METHODS
+                )
+                st.caption("方式: " + distance_methods_text(distance_methods))
+                dist_cols = st.columns(4)
+                with dist_cols[0]:
+                    dist_q_new = _slider(
+                        "Distance Quantile [%]", "dist_q", 0.0,
+                        settings.DISTANCE_FILTER_QUANTILE_MAX,
+                        float(run_distance.get(
+                            "quantile", settings.DISTANCE_FILTER_QUANTILE_DEFAULT)), 1.0)
+                with dist_cols[1]:
+                    dist_margin_new = _slider(
+                        "Distance Margin [m]", "dist_margin", 0.0,
+                        settings.DISTANCE_FILTER_MARGIN_MAX,
+                        float(run_distance.get(
+                            "margin", settings.DISTANCE_FILTER_MARGIN_DEFAULT)), 0.05)
+                with dist_cols[2]:
+                    dist_eps_new = _slider(
+                        "Distance DBSCAN eps [m]", "dist_eps", 0.05,
+                        settings.DISTANCE_FILTER_DBSCAN_EPS_MAX,
+                        float(run_distance.get(
+                            "dbscan_eps", settings.DISTANCE_FILTER_DBSCAN_EPS_DEFAULT)),
+                        0.05)
+                with dist_cols[3]:
+                    dist_min_new = _slider(
+                        "Distance DBSCAN min_samples", "dist_min", 1,
+                        settings.DISTANCE_FILTER_DBSCAN_MIN_SAMPLES_MAX,
+                        int(run_distance.get(
+                            "dbscan_min_samples",
+                            settings.DISTANCE_FILTER_DBSCAN_MIN_SAMPLES_DEFAULT)), 1)
 
-            st.markdown("**LiDAR**")
-            lidar_cols = st.columns(4)
-            with lidar_cols[0]:
-                lidar_ror_nb_new = _slider(
-                    "ROR nb_points", "l_ror_nb", 1,
-                    settings.LIDAR_ROR_NB_POINTS_MAX,
-                    int(run_lidar.get("ror_nb_points",
-                                      settings.LIDAR_ROR_NB_POINTS_DEFAULT)), 1)
-            with lidar_cols[1]:
-                lidar_ror_radius_new = _slider(
-                    "ROR Radius", "l_ror_r", 0.1,
-                    settings.LIDAR_ROR_RADIUS_MAX,
-                    float(run_lidar.get("ror_radius",
-                                        settings.LIDAR_ROR_RADIUS_DEFAULT)), 0.1)
-            with lidar_cols[2]:
-                lidar_eps_new = _slider(
-                    "DBSCAN eps", "l_eps", 0.1,
-                    settings.LIDAR_DBSCAN_EPS_MAX,
-                    float(run_lidar.get("dbscan_eps",
-                                        settings.LIDAR_DBSCAN_EPS_DEFAULT)), 0.1)
-            with lidar_cols[3]:
-                lidar_min_new = _slider(
-                    "DBSCAN min_samples", "l_min", 2,
-                    settings.LIDAR_DBSCAN_MIN_SAMPLES_MAX,
-                    int(run_lidar.get("dbscan_min_samples",
-                                      settings.LIDAR_DBSCAN_MIN_SAMPLES_DEFAULT)), 1)
+                apply_col, reset_col, _spacer = st.columns([1, 1, 6])
+                with apply_col:
+                    if st.button("Apply", type="primary", width="stretch",
+                                 disabled=not view_run_id):
+                        # 対象ラベルや内部の定数（境界の分位点など）は run の値を
+                        # 引き継ぎ、UI で変えた値だけ上書きする。L 字の設定が無い
+                        # run（導入前）には config の値を補う
+                        lshape_base = {
+                            "labels": list(settings.LSHAPE_FILTER_LABELS),
+                            "angle_step_deg": float(settings.LSHAPE_ANGLE_STEP_DEG),
+                            "adjust_range_deg": float(settings.LSHAPE_ADJUST_RANGE_DEG),
+                            "adjust_step_deg": float(settings.LSHAPE_ADJUST_STEP_DEG),
+                            "boundary_quantile": float(settings.LSHAPE_BOUNDARY_QUANTILE),
+                            **run_lshape,
+                        }
+                        st.session_state[PC_REFILTER_PARAMS] = {
+                            "depth": {
+                                "ror_nb_points": int(depth_ror_nb_new),
+                                "ror_radius": float(depth_ror_radius_new),
+                                "dbscan_eps": float(depth_eps_new),
+                                "dbscan_min_samples": int(depth_min_new),
+                                # スライダーは無いが、run の値を引き継がないと
+                                # 推論時に残った小物体の点が消える
+                                "small_mask_nb_points_ratio": float(run_depth.get(
+                                    "small_mask_nb_points_ratio", 1.0)),
+                                "lshape_bin_deg": float(d_lbin_new),
+                                "lshape_quantile": float(d_lq_new),
+                                "lshape_margin_min": float(d_lmin_new),
+                                "lshape_margin_ratio": float(d_lratio_new),
+                            },
+                            "lidar": {
+                                "ror_nb_points": int(lidar_ror_nb_new),
+                                "ror_radius": float(lidar_ror_radius_new),
+                                "dbscan_eps": float(lidar_eps_new),
+                                "dbscan_min_samples": int(lidar_min_new),
+                                # この 2 つは Filter Params にスライダーが無い。
+                                # run の値を引き継がないと推論時と条件が変わり、
+                                # 推論では消えたインスタンスが復活してしまう
+                                "min_points": int(run_lidar.get(
+                                    "min_points",
+                                    settings.LIDAR_MIN_POINTS_DEFAULT)),
+                                "max_points_for_depth": int(run_lidar.get(
+                                    "max_points_for_depth",
+                                    settings.LIDAR_MAX_POINTS_FOR_DEPTH_DEFAULT)),
+                                "lshape_bin_deg": float(l_lbin_new),
+                                "lshape_quantile": float(l_lq_new),
+                                "lshape_margin": float(l_lmargin_new),
+                            },
+                            "lshape": {
+                                **lshape_base,
+                                "enabled": bool(lshape_on_new),
+                                "support_band": float(lshape_band_new),
+                                "violation_weight": float(lshape_violation_new),
+                            },
+                            # 想定サイズ（box_sizes）は送らない。サービスが run の
+                            # 値で補う（導入前の run は config の値）
+                            "distance": {
+                                "methods": distance_methods,
+                                "quantile": float(dist_q_new),
+                                "margin": float(dist_margin_new),
+                                "dbscan_eps": float(dist_eps_new),
+                                "dbscan_min_samples": int(dist_min_new),
+                            },
+                        }
+                        st.rerun()
+                with reset_col:
+                    if st.button("Reset", width="stretch",
+                                 disabled=not st.session_state.get(PC_REFILTER_PARAMS)):
+                        # run 保存時の点群表示に戻す
+                        st.session_state.pop(PC_REFILTER_PARAMS, None)
+                        st.rerun()
 
-            st.markdown("**Depth**")
-            depth_cols = st.columns(4)
-            with depth_cols[0]:
-                depth_ror_nb_new = _slider(
-                    "ROR nb_points", "d_ror_nb", 1,
-                    settings.DEPTH_ROR_NB_POINTS_MAX,
-                    int(run_depth.get("ror_nb_points",
-                                      settings.DEPTH_ROR_NB_POINTS_DEFAULT)), 1)
-            with depth_cols[1]:
-                depth_ror_radius_new = _slider(
-                    "ROR Radius", "d_ror_r", 0.1,
-                    settings.DEPTH_ROR_RADIUS_MAX,
-                    float(run_depth.get("ror_radius",
-                                        settings.DEPTH_ROR_RADIUS_DEFAULT)), 0.1)
-            with depth_cols[2]:
-                depth_eps_new = _slider(
-                    "DBSCAN eps", "d_eps", 0.1,
-                    settings.DEPTH_DBSCAN_EPS_MAX,
-                    float(run_depth.get("dbscan_eps",
-                                        settings.DEPTH_DBSCAN_EPS_DEFAULT)), 0.1)
-            with depth_cols[3]:
-                depth_min_new = _slider(
-                    "DBSCAN min_samples", "d_min", 2,
-                    settings.DEPTH_DBSCAN_MIN_SAMPLES_MAX,
-                    int(run_depth.get("dbscan_min_samples",
-                                      settings.DEPTH_DBSCAN_MIN_SAMPLES_DEFAULT)), 1)
-            st.markdown("**L-shape Filter**")
-            run_lshape = (
-                ((run_info or {}).get("box_fitting_params") or {}).get("lshape") or {}
-            )
-            lshape_on_new = st.checkbox(
-                "Enable L-shape Filter",
-                # L 字の設定が無い run（導入前）は無効から始める
-                value=bool(run_lshape.get("enabled", False)),
-                key=f"{prefix}_lshape_enabled",
-            )
-            common_cols = st.columns(4)
-            with common_cols[0]:
-                lshape_band_new = _slider(
-                    "Support Band [m]", "ls_band", 0.05,
-                    settings.LSHAPE_SUPPORT_BAND_MAX,
-                    float(run_lshape.get("support_band",
-                                         settings.LSHAPE_SUPPORT_BAND_DEFAULT)), 0.05)
-            with common_cols[1]:
-                lshape_violation_new = _slider(
-                    "Violation Weight", "ls_violation", 0.0,
-                    settings.LSHAPE_VIOLATION_WEIGHT_MAX,
-                    float(run_lshape.get("violation_weight",
-                                         settings.LSHAPE_VIOLATION_WEIGHT_DEFAULT)), 0.25)
-            st.caption("Depth")
-            ld_cols = st.columns(4)
-            with ld_cols[0]:
-                d_lbin_new = _slider(
-                    "Azimuth Bin [deg]", "d_lbin", 0.1, 5.0,
-                    float(run_depth.get("lshape_bin_deg",
-                                        settings.DEPTH_LSHAPE_BIN_DEG_DEFAULT)), 0.1)
-            with ld_cols[1]:
-                d_lq_new = _slider(
-                    "Near Quantile [%]", "d_lq", 0.0, 50.0,
-                    float(run_depth.get("lshape_quantile",
-                                        settings.DEPTH_LSHAPE_QUANTILE_DEFAULT)), 1.0)
-            with ld_cols[2]:
-                d_lmin_new = _slider(
-                    "Margin Min [m]", "d_lmin", 0.05, 2.0,
-                    float(run_depth.get("lshape_margin_min",
-                                        settings.DEPTH_LSHAPE_MARGIN_MIN_DEFAULT)), 0.05)
-            with ld_cols[3]:
-                d_lratio_new = _slider(
-                    "Margin Ratio", "d_lratio", 0.0, 0.2,
-                    float(run_depth.get("lshape_margin_ratio",
-                                        settings.DEPTH_LSHAPE_MARGIN_RATIO_DEFAULT)), 0.01)
-            st.caption("LiDAR")
-            ll_cols = st.columns(4)
-            with ll_cols[0]:
-                l_lbin_new = _slider(
-                    "Azimuth Bin [deg]", "l_lbin", 0.1, 5.0,
-                    float(run_lidar.get("lshape_bin_deg",
-                                        settings.LIDAR_LSHAPE_BIN_DEG_DEFAULT)), 0.1)
-            with ll_cols[1]:
-                l_lq_new = _slider(
-                    "Near Quantile [%]", "l_lq", 0.0, 50.0,
-                    float(run_lidar.get("lshape_quantile",
-                                        settings.LIDAR_LSHAPE_QUANTILE_DEFAULT)), 1.0)
-            with ll_cols[2]:
-                l_lmargin_new = _slider(
-                    "Margin [m]", "l_lmargin", 0.05, 2.0,
-                    float(run_lidar.get("lshape_margin",
-                                        settings.LIDAR_LSHAPE_MARGIN_DEFAULT)), 0.05)
-            st.markdown("**Distance Filter**")
-            run_distance = (
-                ((run_info or {}).get("box_fitting_params") or {})
-                .get("distance_filter") or {}
-            )
-            # 方式は run の値（導入前・旧方式の run は config の値で試せるようにする）
-            distance_methods = dict(
-                run_distance.get("methods") or settings.DISTANCE_FILTER_METHODS
-            )
-            st.caption("方式: " + distance_methods_text(distance_methods))
-            dist_cols = st.columns(4)
-            with dist_cols[0]:
-                dist_q_new = _slider(
-                    "Distance Quantile [%]", "dist_q", 0.0,
-                    settings.DISTANCE_FILTER_QUANTILE_MAX,
-                    float(run_distance.get(
-                        "quantile", settings.DISTANCE_FILTER_QUANTILE_DEFAULT)), 1.0)
-            with dist_cols[1]:
-                dist_margin_new = _slider(
-                    "Distance Margin [m]", "dist_margin", 0.0,
-                    settings.DISTANCE_FILTER_MARGIN_MAX,
-                    float(run_distance.get(
-                        "margin", settings.DISTANCE_FILTER_MARGIN_DEFAULT)), 0.05)
-            with dist_cols[2]:
-                dist_eps_new = _slider(
-                    "Distance DBSCAN eps [m]", "dist_eps", 0.05,
-                    settings.DISTANCE_FILTER_DBSCAN_EPS_MAX,
-                    float(run_distance.get(
-                        "dbscan_eps", settings.DISTANCE_FILTER_DBSCAN_EPS_DEFAULT)),
-                    0.05)
-            with dist_cols[3]:
-                dist_min_new = _slider(
-                    "Distance DBSCAN min_samples", "dist_min", 1,
-                    settings.DISTANCE_FILTER_DBSCAN_MIN_SAMPLES_MAX,
-                    int(run_distance.get(
-                        "dbscan_min_samples",
-                        settings.DISTANCE_FILTER_DBSCAN_MIN_SAMPLES_DEFAULT)), 1)
-
-            apply_col, reset_col, _spacer = st.columns([1, 1, 6])
-            with apply_col:
-                if st.button("Apply", type="primary", width="stretch",
-                             disabled=not view_run_id):
-                    # 対象ラベルや内部の定数（境界の分位点など）は run の値を
-                    # 引き継ぎ、UI で変えた値だけ上書きする。L 字の設定が無い
-                    # run（導入前）には config の値を補う
-                    lshape_base = {
-                        "labels": list(settings.LSHAPE_FILTER_LABELS),
-                        "angle_step_deg": float(settings.LSHAPE_ANGLE_STEP_DEG),
-                        "adjust_range_deg": float(settings.LSHAPE_ADJUST_RANGE_DEG),
-                        "adjust_step_deg": float(settings.LSHAPE_ADJUST_STEP_DEG),
-                        "boundary_quantile": float(settings.LSHAPE_BOUNDARY_QUANTILE),
-                        **run_lshape,
-                    }
-                    st.session_state[PC_REFILTER_PARAMS] = {
-                        "depth": {
-                            "ror_nb_points": int(depth_ror_nb_new),
-                            "ror_radius": float(depth_ror_radius_new),
-                            "dbscan_eps": float(depth_eps_new),
-                            "dbscan_min_samples": int(depth_min_new),
-                            # スライダーは無いが、run の値を引き継がないと
-                            # 推論時に残った小物体の点が消える
-                            "small_mask_nb_points_ratio": float(run_depth.get(
-                                "small_mask_nb_points_ratio", 1.0)),
-                            "lshape_bin_deg": float(d_lbin_new),
-                            "lshape_quantile": float(d_lq_new),
-                            "lshape_margin_min": float(d_lmin_new),
-                            "lshape_margin_ratio": float(d_lratio_new),
-                        },
-                        "lidar": {
-                            "ror_nb_points": int(lidar_ror_nb_new),
-                            "ror_radius": float(lidar_ror_radius_new),
-                            "dbscan_eps": float(lidar_eps_new),
-                            "dbscan_min_samples": int(lidar_min_new),
-                            # この 2 つは Filter Params にスライダーが無い。
-                            # run の値を引き継がないと推論時と条件が変わり、
-                            # 推論では消えたインスタンスが復活してしまう
-                            "min_points": int(run_lidar.get(
-                                "min_points",
-                                settings.LIDAR_MIN_POINTS_DEFAULT)),
-                            "max_points_for_depth": int(run_lidar.get(
-                                "max_points_for_depth",
-                                settings.LIDAR_MAX_POINTS_FOR_DEPTH_DEFAULT)),
-                            "lshape_bin_deg": float(l_lbin_new),
-                            "lshape_quantile": float(l_lq_new),
-                            "lshape_margin": float(l_lmargin_new),
-                        },
-                        "lshape": {
-                            **lshape_base,
-                            "enabled": bool(lshape_on_new),
-                            "support_band": float(lshape_band_new),
-                            "violation_weight": float(lshape_violation_new),
-                        },
-                        # 想定サイズ（box_sizes）は送らない。サービスが run の
-                        # 値で補う（導入前の run は config の値）
-                        "distance": {
-                            "methods": distance_methods,
-                            "quantile": float(dist_q_new),
-                            "margin": float(dist_margin_new),
-                            "dbscan_eps": float(dist_eps_new),
-                            "dbscan_min_samples": int(dist_min_new),
-                        },
-                    }
-                    st.rerun()
-            with reset_col:
-                if st.button("Reset", width="stretch",
-                             disabled=not st.session_state.get(PC_REFILTER_PARAMS)):
-                    # run 保存時の点群表示に戻す
-                    st.session_state.pop(PC_REFILTER_PARAMS, None)
-                    st.rerun()
-
-        if not view_run_id:
+        if not view_run_id and not view_manual:
             st.info("保存済みの推論結果がありません。Run Inference を実行してください。")
         else:
             fig, counts = build_pointcloud_figure(
@@ -2771,11 +2917,12 @@ with fitting_tab_view:
         show_bf_lidar = show_bf_lidar and bf_has_lidar
         show_bf_depth = st.checkbox(
             "Depth Instances", value=True, key="_w_bf_depth")
-        show_hull = st.checkbox(
+        # manual 表示中は run の当てはめの途中経過（凸包・補正前の深度・向き推定）を出さない
+        show_hull = False if view_manual else st.checkbox(
             "Convex-Hull", value=True, key="_w_bf_hull",
             help="当てはめに使った凸包を重ねる")
         S.init_sticky(W_BF_DEPTH_INST, OPT_BF_DEPTH_INST, DEPTH_INSTANCE_CORRECTED)
-        bf_depth_mode = st.radio(
+        bf_depth_mode = DEPTH_INSTANCE_CORRECTED if view_manual else st.radio(
             "Depth Instance", DEPTH_INSTANCE_MODES, key=W_BF_DEPTH_INST,
             on_change=S.sync_sticky, args=(W_BF_DEPTH_INST, OPT_BF_DEPTH_INST),
             help=("深度点群を補正前（raw）と、LiDAR を基準に補正した後"
@@ -2783,24 +2930,36 @@ with fitting_tab_view:
                   "**当てはめは補正後の点群で行っている**ので、"
                   "ボックスと見比べるなら LiDAR corrected を選ぶ"),
         )
-        S.init_sticky(W_BF_FITTED, OPT_BF_FITTED, FITTED_BOX_FINAL)
-        bf_fitted_stage = st.radio(
-            "Fitted Boxes", FITTED_BOX_STAGES, key=W_BF_FITTED,
-            on_change=S.sync_sticky, args=(W_BF_FITTED, OPT_BF_FITTED),
-            help="表示するボックスの補正段階。" + FITTED_BOX_HELP,
-        )
-        show_orientation = st.checkbox(
-            "Orientation Estimation", value=False, key=W_BF_ORIENTATION,
-            help=ORIENTATION_HELP,
-        )
+        if view_manual:
+            bf_fitted_stage = st.radio(
+                "Fitted Boxes", (FITTED_BOX_MANUAL,), key="_w_bf_fitted_manual",
+                disabled=True, help="manual 表示中は manual のボックスを表示する")
+            show_orientation = False
+            S.init_sticky(W_BF_COLOR_M, OPT_BF_COLOR_M, COLOR_MODE_LABEL)
+            bf_color_mode = st.radio(
+                "Instance Color", MANUAL_COLOR_MODES, key=W_BF_COLOR_M,
+                on_change=S.sync_sticky, args=(W_BF_COLOR_M, OPT_BF_COLOR_M),
+                help=MANUAL_COLOR_HELP,
+            )
+        else:
+            S.init_sticky(W_BF_FITTED, OPT_BF_FITTED, FITTED_BOX_FINAL)
+            bf_fitted_stage = st.radio(
+                "Fitted Boxes", FITTED_BOX_STAGES, key=W_BF_FITTED,
+                on_change=S.sync_sticky, args=(W_BF_FITTED, OPT_BF_FITTED),
+                help="表示するボックスの補正段階。" + FITTED_BOX_HELP,
+            )
+            show_orientation = st.checkbox(
+                "Orientation Estimation", value=False, key=W_BF_ORIENTATION,
+                help=ORIENTATION_HELP,
+            )
 
-        S.init_sticky(W_BF_COLOR, OPT_BF_COLOR, COLOR_MODE_LABEL)
-        bf_color_mode = st.radio(
-            "Instance Color", BOXFIT_COLOR_MODES, key=W_BF_COLOR,
-            on_change=S.sync_sticky, args=(W_BF_COLOR, OPT_BF_COLOR),
-        )
+            S.init_sticky(W_BF_COLOR, OPT_BF_COLOR, COLOR_MODE_LABEL)
+            bf_color_mode = st.radio(
+                "Instance Color", BOXFIT_COLOR_MODES, key=W_BF_COLOR,
+                on_change=S.sync_sticky, args=(W_BF_COLOR, OPT_BF_COLOR),
+            )
 
-    if not view_run_id:
+    if not view_run_id and not view_manual:
         with bf_view_col:
             st.info("保存済みの推論結果がありません。")
     else:
@@ -2808,8 +2967,11 @@ with fitting_tab_view:
             view_run_id, frame_tokens,
             include_points=(show_bf_depth or show_bf_lidar),
             include_hull=show_hull,
-        )
+        ) if view_run_id else {}
         bf_flat = [fit for items_ in bf_fittings.values() for fit in items_]
+        if view_manual:
+            # 点群を、それをまとめた manual の箱のトラック・ラベルで色分けする
+            bf_flat = assign_manual_tracks(bf_flat, manual_sample_boxes, channel_of_frame)
         # **実際に当てはめへ使った点群だけを出す。**
         # 深度点群を使わなかったインスタンス（LiDAR が十分）は深度を出さない。
         # 補正後で見るときは、補正できなかったものだけ補正前へ落とす
@@ -2836,10 +2998,11 @@ with fitting_tab_view:
         bf_boxes_missing = 0
         # 向き推定の矢印。表示中の補正段階のボックス中心から伸ばす
         orientation_arrows = []
-        for fit in bf_flat:
+        # manual 表示中は、run の行ではなく manual のボックスを描く
+        for fit in (manual_items if view_manual else bf_flat):
             if not has_box(fit):
                 continue
-            box = fitted_box_at(fit, bf_fitted_stage)
+            box = fit if view_manual else fitted_box_at(fit, bf_fitted_stage)
             orientation = orientation_estimation_of(fit) if show_orientation else None
             if orientation is not None:
                 arrow_box = box or fit
@@ -2931,15 +3094,18 @@ with fitting_tab_view:
 
         with bf_view_col:
             st.caption(
-                f"インスタンス {len(bf_flat)} 件 / ボックス生成 {len(est_boxes)} 件"
+                (f"manual ボックス {len(est_boxes)} 件" if view_manual else
+                 f"インスタンス {len(bf_flat)} 件 / ボックス生成 {len(est_boxes)} 件")
                 + (f" / GT {len(gt_boxes)} 件" if compare_gt else "")
             )
             if bf_boxes_missing:
                 st.caption(f"{bf_fitted_stage} を記録していない run のため、"
                            f"ボックス {bf_boxes_missing} 件を表示していません"
                            "（Final Box なら表示できます）")
-            render_merge_diagnostics(run_info)
-            render_box_merge_diagnostics(run_info)
+            if not view_manual:
+                # run の結合の診断（manual で結合・削除した後のトラックとは一致しない）
+                render_merge_diagnostics(run_info)
+                render_box_merge_diagnostics(run_info)
             if show_orientation:
                 render_orientation_status(
                     view_run_id, len(orientation_arrows),
@@ -2977,6 +3143,10 @@ TS_FITTED_BEFORE = "Before Correction"
 TS_FITTED_FINAL = "Final Box"
 TS_FITTED_MODES = (TS_FITTED_NONE, TS_FITTED_BEFORE, TS_FITTED_FINAL)
 TS_COLOR_MODES = (COLOR_MODE_LABEL, *TRACK_KEY_MODES[1:])
+# manual 表示中は、Rerun Track Smoother の前のトラック（box_merged_track_id に入れている）を
+# Before Merge と呼ぶ
+TS_COLOR_BEFORE_MERGE = "Before Merge"
+TS_COLOR_MODES_MANUAL = (COLOR_MODE_LABEL, TS_COLOR_BEFORE_MERGE, COLOR_MODE_GLOBAL)
 OPT_TS_FITTED, W_TS_FITTED = "boxfit_ts_fitted", "_w_boxfit_ts_fitted"
 OPT_TS_COLOR, W_TS_COLOR = "boxfit_ts_color", "_w_boxfit_ts_color"
 
@@ -3008,14 +3178,26 @@ def _ts_box(box: dict | None, pose: dict, display_pose: dict) -> tuple | None:
 with smoother_tab_view:
     ts_view_col, ts_opt_col = st.columns([8, 1])
     ts_rows = []
-    if view_run_id:
+    if view_manual:
+        # 最後の Rerun Track Smoother の記録（元の run の結果は出さない）。
+        # Rerun の後に足した箱は記録が無いので出さない
         ts_rows = [
-            f for items in load_box_fittings(view_run_id).values() for f in items
-            if has_box(f) and (f.get("fit_metrics") or {}).get("motion_correction")
+            f for f in manual_fit_items(
+                [b for bs in manual_boxes_by_sample.values() for b in bs])
+            if f["fit_metrics"].get("motion_correction")
         ]
-    ts_run = (next((r for r in list_boxfitting_runs(dataset_id, scene_token)
-                    if r["id"] == view_run_id), None) if view_run_id else None)
-    ts_diag = (ts_run or {}).get("track_smoother_diagnostics") or {}
+        ts_diag = manual_state.get("track_smoother_diagnostics") or {}
+        ts_key = "manual"
+    else:
+        if view_run_id:
+            ts_rows = [
+                f for items in load_box_fittings(view_run_id).values() for f in items
+                if has_box(f) and (f.get("fit_metrics") or {}).get("motion_correction")
+            ]
+        ts_run = (next((r for r in list_boxfitting_runs(dataset_id, scene_token)
+                        if r["id"] == view_run_id), None) if view_run_id else None)
+        ts_diag = (ts_run or {}).get("track_smoother_diagnostics") or {}
+        ts_key = view_run_id
 
     with ts_opt_col:
         render_sample_token(selected_sample["token"])
@@ -3027,15 +3209,33 @@ with smoother_tab_view:
                   "寸法補正の前。Final Box: 最終的なボックス。角度を直したフレームは"
                   "修正前のボックスを点線で重ねる"),
         )
-        S.init_sticky(W_TS_COLOR, OPT_TS_COLOR, COLOR_MODE_LABEL)
-        ts_color_mode = st.radio(
-            "Instance Color", TS_COLOR_MODES, key=W_TS_COLOR,
-            on_change=S.sync_sticky, args=(W_TS_COLOR, OPT_TS_COLOR),
-        )
+        if view_manual:
+            S.init_sticky(W_TS_COLOR_M, OPT_TS_COLOR_M, COLOR_MODE_LABEL)
+            ts_color_choice = st.radio(
+                "Instance Color", TS_COLOR_MODES_MANUAL, key=W_TS_COLOR_M,
+                on_change=S.sync_sticky, args=(W_TS_COLOR_M, OPT_TS_COLOR_M),
+                help=("Before Merge: Rerun Track Smoother の前の manual のトラック。"
+                      "Global Track: Rerun で結合した後の manual のトラック"),
+            )
+            ts_color_mode = (COLOR_MODE_BOX_MERGED if ts_color_choice == TS_COLOR_BEFORE_MERGE
+                             else ts_color_choice)
+        else:
+            S.init_sticky(W_TS_COLOR, OPT_TS_COLOR, COLOR_MODE_LABEL)
+            ts_color_mode = st.radio(
+                "Instance Color", TS_COLOR_MODES, key=W_TS_COLOR,
+                on_change=S.sync_sticky, args=(W_TS_COLOR, OPT_TS_COLOR),
+            )
         ts_global_filter_slot = st.empty()
 
     with ts_view_col:
-        if not view_run_id:
+        if view_manual and manual_state.get("track_smoother_stale") and ts_rows:
+            st.warning("Rerun 後に編集されています（もう一度 Rerun すると更新されます）")
+        if view_manual and not manual_state.get("track_smoother_ran_at"):
+            st.info("Rerun Track Smoother を実行していません。"
+                    "manual編集モードの Rerun Track Smoother を押すと、その結果をここに表示します。")
+        elif view_manual and not ts_rows:
+            st.info("Rerun Track Smoother の記録があるボックスがありません。")
+        elif not view_run_id and not view_manual:
             st.info("表示する run がありません。")
         elif not ts_rows:
             st.info("この run では Motion Correction（Track Smoother）を実行していません。"
@@ -3047,14 +3247,14 @@ with smoother_tab_view:
                     for f in ts_rows}.values())
             ts_labels = [label for label, _ in label_counts.most_common()]
             ts_label = st.radio(
-                "Label", ts_labels, horizontal=True, key=f"_w_ts_label_{view_run_id}",
+                "Label", ts_labels, horizontal=True, key=f"_w_ts_label_{ts_key}",
             )
             label_rows = [f for f in ts_rows if f["label"] == ts_label]
             global_ids = sorted({str(f["global_track_id"]) for f in label_rows},
                                 key=lambda g: (len(g), g))
             with ts_global_filter_slot.container():
                 ts_selected_globals = st.multiselect(
-                    "Global Track", global_ids, key=f"_w_ts_global_{view_run_id}_{ts_label}",
+                    "Global Track", global_ids, key=f"_w_ts_global_{ts_key}_{ts_label}",
                     help="選んだ global_track_id のトラックだけを表示する（未選択なら全トラック）",
                 )
             if ts_selected_globals:
@@ -3075,7 +3275,8 @@ with smoother_tab_view:
             observations = []
             for f in label_rows:
                 mc = f["fit_metrics"]["motion_correction"]
-                sample = sample_of.get(f["sample_data_token"])
+                # manual の箱は sample_token を直接持つ
+                sample = f.get("sample_token") or sample_of.get(f["sample_data_token"])
                 pose = pose_of.get(sample)
                 if pose is None or display_pose is None:
                     continue
@@ -3102,8 +3303,10 @@ with smoother_tab_view:
                 d2 = mc.get("d2")
                 hover = (
                     f"sample {sample_number.get(sample, '?')}<br>"
-                    f"box_merged {mc['box_merged_track_id']} / global {mc['global_track_id']}<br>"
-                    f"{TS_KIND_TEXT.get(mc['kind'], mc['kind'])}"
+                    + (f"before merge {mc['box_merged_track_id']} / track {mc['global_track_id']}<br>"
+                       if view_manual else
+                       f"box_merged {mc['box_merged_track_id']} / global {mc['global_track_id']}<br>")
+                    + f"{TS_KIND_TEXT.get(mc['kind'], mc['kind'])}"
                     + (f"<br>d² {d2:.2f} {'>' if d2 > (outlier_thr or 0) else '≤'} "
                        f"{outlier_thr}" if d2 is not None and outlier_thr is not None else "")
                     + ("<br>外れ値" if mc.get("outlier") else "")
@@ -3155,7 +3358,8 @@ with smoother_tab_view:
                      if str(f["fit_metrics"]["motion_correction"]["box_merged_track_id"])
                      == str(track["box_merged_track_id"])
                      and not f["fit_metrics"]["motion_correction"].get("outlier")),
-                    key=lambda f: sample_number.get(sample_of.get(f["sample_data_token"]), 0))
+                    key=lambda f: sample_number.get(
+                        f.get("sample_token") or sample_of.get(f["sample_data_token"]), 0))
                 if not rows:
                     continue
                 xy = np.array([f["fit_metrics"]["motion_correction"]["observed_xy"]
@@ -3206,24 +3410,40 @@ with cam_tab_view:
             "Compare with GT", value=False, key="_w_cam_compare_gt",
             help="GT の 3D ボックスを左に並べて表示する",
         )
-        S.init_sticky(W_CAM_COLOR, OPT_CAM_COLOR, COLOR_MODE_LABEL)
-        cam_color_mode = st.radio(
-            "Instance Color", BOXFIT_COLOR_MODES, key=W_CAM_COLOR,
-            on_change=S.sync_sticky, args=(W_CAM_COLOR, OPT_CAM_COLOR),
-        )
-        S.init_sticky(W_CAM_TEXT, OPT_CAM_TEXT, TEXT_MODE_TRACK)
-        cam_text_mode = st.radio(
-            "Instance text", BOX3D_TEXT_MODES, key=W_CAM_TEXT,
-            on_change=S.sync_sticky, args=(W_CAM_TEXT, OPT_CAM_TEXT),
-        )
+        if view_manual:
+            S.init_sticky(W_CAM_COLOR_M, OPT_CAM_COLOR_M, COLOR_MODE_LABEL)
+            cam_color_mode = st.radio(
+                "Instance Color", MANUAL_COLOR_MODES, key=W_CAM_COLOR_M,
+                on_change=S.sync_sticky, args=(W_CAM_COLOR_M, OPT_CAM_COLOR_M),
+                help="Global Track は manual のトラック（manual_track_id）",
+            )
+            S.init_sticky(W_CAM_TEXT_M, OPT_CAM_TEXT_M, TEXT_MODE_GLOBAL)
+            cam_text_mode = st.radio(
+                "Instance text", MANUAL_TEXT_MODES, key=W_CAM_TEXT_M,
+                on_change=S.sync_sticky, args=(W_CAM_TEXT_M, OPT_CAM_TEXT_M),
+            )
+        else:
+            S.init_sticky(W_CAM_COLOR, OPT_CAM_COLOR, COLOR_MODE_LABEL)
+            cam_color_mode = st.radio(
+                "Instance Color", BOXFIT_COLOR_MODES, key=W_CAM_COLOR,
+                on_change=S.sync_sticky, args=(W_CAM_COLOR, OPT_CAM_COLOR),
+            )
+            S.init_sticky(W_CAM_TEXT, OPT_CAM_TEXT, TEXT_MODE_TRACK)
+            cam_text_mode = st.radio(
+                "Instance text", BOX3D_TEXT_MODES, key=W_CAM_TEXT,
+                on_change=S.sync_sticky, args=(W_CAM_TEXT, OPT_CAM_TEXT),
+            )
 
-    if not view_run_id:
+    if not view_run_id and not view_manual:
         with cam_view_col:
             st.info("保存済みの推論結果がありません。")
     else:
-        cam_fittings = load_box_fittings(view_run_id, frame_tokens)
-        cam_flat = [f for items_ in cam_fittings.values() for f in items_
-                    if has_box(f)]
+        if view_manual:
+            cam_flat = manual_items
+        else:
+            cam_fittings = load_box_fittings(view_run_id, frame_tokens)
+            cam_flat = [f for items_ in cam_fittings.values() for f in items_
+                        if has_box(f)]
 
         # 凡例は config のラベル定義から出す。検出結果に含まれるものだけを
         # 出すと、推論のたびに並びとチェック状態が変わってしまう
