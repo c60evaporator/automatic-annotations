@@ -42,7 +42,8 @@ from app.services.geometry.transform import (
     yaw_to_quaternion,
 )
 from app.services.label_service import label_to_nusc_category
-from common.box_size import apply_height, apply_width_length
+from common.box_merge import merged_box
+from common.box_size import apply_height, apply_width_length, correct_box_sizes
 from common.transform3d import ego_to_ego
 
 logger = get_logger(__name__)
@@ -379,6 +380,146 @@ def delete_track(dataset_id: str, scene_token: str, manual_track_id: str) -> int
         _materialize(session, dataset_id, scene_token)
     logger.info("deleted boxfitting manual track %s: %d boxes", manual_track_id, n)
     return n
+
+
+# ── トラックの結合（Merge with Selected）────────────────────────────────────
+
+def _box_corners_xy(box: dict[str, Any]) -> list[list[float]]:
+    """箱の BEV の 4 隅（凸包を持たない箱＝Add BBox で足した箱の代わりに使う）."""
+    width, length = float(box["size_wlh"][0]), float(box["size_wlh"][1])
+    cx, cy = float(box["center_ego"][0]), float(box["center_ego"][1])
+    yaw = float(box.get("yaw_ego") or 0.0)
+    c, s = np.cos(yaw), np.sin(yaw)
+    return [[cx + u * c - v * s, cy + u * s + v * c]
+            for u, v in ((length / 2, width / 2), (length / 2, -width / 2),
+                         (-length / 2, -width / 2), (-length / 2, width / 2))]
+
+
+def _hull_row(box: dict[str, Any]) -> dict[str, Any]:
+    """merged_box へ渡す行（凸包が無ければ箱の 4 隅を凸包とみなす）."""
+    hull = (box.get("hull_xy") or {}).get("points") or _box_corners_xy(box)
+    return {**box, "hull_xy": {"points": hull}}
+
+
+def _size_params(session, dataset_id: str, scene_token: str) -> dict[str, Any]:
+    """寸法補正の設定. 引き継ぎ元の run の値を使い、run が無ければ config の値."""
+    repo = DepthBoxFittingManualRepository(session)
+    sources = Counter(s["source_params_id"] for s in repo.list_samples(dataset_id, scene_token)
+                      if s.get("source_params_id"))
+    for params_id, _ in sources.most_common():
+        run = DepthBoxFittingRepository(session).get_run(params_id)
+        params = (run or {}).get("box_fitting_params") or {}
+        if params.get("size_correction"):
+            return params
+    settings = get_settings()
+    return {
+        "box_sizes": {k: [float(x) for x in v] for k, v in settings.DEFAULT_BOX_SIZES.items()},
+        "size_correction": {
+            "height": {"methods": dict(settings.BOX_HEIGHT_CORRECTIONS),
+                       "percentile": float(settings.BOX_HEIGHT_CORRECTION_PERCENTILE_DEFAULT)},
+            "width": {"methods": dict(settings.BOX_WIDTH_CORRECTIONS),
+                      "percentile": float(settings.BOX_WIDTH_CORRECTION_PERCENTILE_DEFAULT)},
+            "length": {"methods": dict(settings.BOX_LENGTH_CORRECTIONS),
+                       "percentile": float(settings.BOX_LENGTH_CORRECTION_PERCENTILE_DEFAULT)},
+            "min_frames": int(settings.BOX_SIZE_CORRECTION_MIN_FRAMES_DEFAULT),
+        },
+    }
+
+
+def merge_tracks(
+    dataset_id: str, scene_token: str, target_track_id: str, other_track_id: str,
+) -> dict[str, Any]:
+    """2 つのトラックを結合する（Merge with Selected）.
+
+    結合後のトラック ID は target_track_id（Select for Merge で選んだボックスのもの）。
+
+    1. 両方のトラックのボックスがある sample は、2 つを合体した箱を新しいボックスにする
+       （common/box_merge.merged_box。点数で重み付けした yaw、凸包をまとめて囲む矩形、
+       下面は低い方・上面は高い方）。点数が多い方の行を残して書き換え、もう一方は削除する
+    2. ラベルは点数の合計が多い方のトラックのものに揃える
+    3. 結合後のトラックの全 sample で寸法を補正する（高さ → 見えている面の判定 → 幅 → 長さ。
+       Box Fitting の box_merged_track 単位の補正と同じで、設定は引き継ぎ元の run の値）。
+       ただし手修正のボックスを含むときは、最後に手修正した箱の寸法に揃える
+       （Save BBox と同じ当て直し方）
+
+    Returns:
+        ``{"num_boxes", "num_combined", "label", "size_source"}``
+    """
+    if target_track_id == other_track_id:
+        raise ValueError("同じトラックどうしは結合できません")
+    with session_scope() as session:
+        repo = DepthBoxFittingManualRepository(session)
+        target = repo.list_track_boxes(dataset_id, scene_token, target_track_id)
+        other = repo.list_track_boxes(dataset_id, scene_token, other_track_id)
+        if not target or not other:
+            raise ValueError("結合するトラックが見つかりません（削除された可能性があります）")
+
+        def points(boxes: list[dict[str, Any]]) -> int:
+            return sum(int(b.get("num_points") or 0) for b in boxes)
+
+        # ラベル: 点数の合計が多い方（同数なら Select for Merge で選んだ方）
+        label = (other if points(other) > points(target) else target)[0]["label"]
+        # 手修正の寸法（結合前の箱から。最後に手修正したもの）
+        edited = [b for b in target + other if b.get("manually_modified")]
+        edited_size = (max(edited, key=lambda b: b["updated_at"])["size_wlh"]
+                       if edited else None)
+
+        by_sample: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for box in target + other:
+            by_sample[box["sample_token"]].append(box)
+
+        kept: list[dict[str, Any]] = []
+        removed: list[str] = []
+        num_combined = 0
+        for boxes in by_sample.values():
+            if len(boxes) == 1:
+                kept.append(boxes[0])
+                continue
+            # 1 sample に 1 トラックのボックスは 1 つのはずだが、念のため全てまとめる
+            num_combined += 1
+            primary = max(boxes, key=lambda b: int(b.get("num_points") or 0))
+            box = merged_box([{"row": _hull_row(b), "weight": float(b.get("num_points") or 0)}
+                              for b in boxes])
+            hull = convex_hull_2d(np.asarray(box["hull"], dtype=float))
+            kept.append({
+                **primary,
+                "center_ego": box["center_ego"], "size_wlh": box["size_wlh"],
+                "yaw_ego": box["yaw_ego"],
+                "hull_xy": {"points": np.round(np.asarray(hull, dtype=float), 3).tolist()},
+                "num_points": sum(int(b.get("num_points") or 0) for b in boxes),
+                "num_points_lidar": sum(int(b.get("num_points_lidar") or 0) for b in boxes),
+                "has_lidar": any(b.get("has_lidar") for b in boxes),
+                "manually_modified": any(b.get("manually_modified") for b in boxes),
+            })
+            removed += [b["id"] for b in boxes if b["id"] != primary["id"]]
+
+        # 寸法の補正（行はその場で書き換える）
+        if edited_size is not None:
+            size_source = "manual"
+            for box in kept:
+                box |= _resize_like(box, list(edited_size))
+        else:
+            size_source = "correction"
+            fitted = [(target_track_id, label, box,
+                       tuple(box.get("sensor_origin_xy") or box["center_ego"][:2]),
+                       box["sample_token"]) for box in kept]
+            correct_box_sizes(fitted, _size_params(session, dataset_id, scene_token))
+
+        repo.delete_boxes(removed)
+        for box in kept:
+            repo.update_box(box["id"], {
+                "manual_track_id": target_track_id, "label": label,
+                "center_ego": [round(float(v), 3) for v in box["center_ego"]],
+                "size_wlh": [round(float(v), 3) for v in box["size_wlh"]],
+                "yaw_ego": float(box["yaw_ego"]),
+                **{k: box[k] for k in ("hull_xy", "num_points", "num_points_lidar",
+                                       "has_lidar", "manually_modified") if k in box},
+            })
+        _materialize(session, dataset_id, scene_token)
+    logger.info("merged boxfitting manual track %s into %s: %d boxes (%d combined, size=%s)",
+                other_track_id, target_track_id, len(kept), num_combined, size_source)
+    return {"num_boxes": len(kept), "num_combined": num_combined, "label": label,
+            "size_source": size_source}
 
 
 # ── source='manual' のアノテーション ─────────────────────────────────────────

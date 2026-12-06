@@ -138,7 +138,8 @@ def _result_value(result: Any, name: str) -> Any:
 
 def exit_manual_mode() -> None:
     """通常画面に戻る."""
-    for key in (S.BOXFIT_MANUAL_MODE, S.BOXFIT_MANUAL_EDIT, S.BOXFIT_MANUAL_SELECTED):
+    for key in (S.BOXFIT_MANUAL_MODE, S.BOXFIT_MANUAL_EDIT, S.BOXFIT_MANUAL_SELECTED,
+                S.BOXFIT_MANUAL_MERGE):
         st.session_state.pop(key, None)
     clear_caches()
 
@@ -319,9 +320,80 @@ def _confirm_delete_track(dataset_id: str, scene_token: str, box: dict[str, Any]
     if ok_col.button("Delete", type="primary", width="stretch"):
         manual_svc.delete_track(dataset_id, scene_token, track_id)
         st.session_state.pop(S.BOXFIT_MANUAL_SELECTED, None)
+        if (st.session_state.get(S.BOXFIT_MANUAL_MERGE) or {}).get("manual_track_id") == track_id:
+            st.session_state.pop(S.BOXFIT_MANUAL_MERGE, None)
         st.rerun()
     if cancel_col.button("Cancel", width="stretch"):
         st.rerun()
+
+
+# ── トラックの結合 ────────────────────────────────────────────────────────────
+
+def _merge_flag(dataset_id: str, scene_token: str) -> dict[str, Any] | None:
+    """Select for Merge で選んだトラック. 削除などで無くなっていたらフラグを下ろす."""
+    flag = st.session_state.get(S.BOXFIT_MANUAL_MERGE)
+    if not flag:
+        return None
+    if manual_svc.count_track_boxes(dataset_id, scene_token, flag["manual_track_id"]) == 0:
+        st.session_state.pop(S.BOXFIT_MANUAL_MERGE, None)
+        return None
+    return flag
+
+
+def _merge_with_selected(
+    dataset_id: str, scene_token: str, flag: dict[str, Any], selected: dict[str, Any],
+) -> None:
+    """選択中のボックスのトラックを、Select for Merge のトラックへ結合する."""
+    try:
+        result = manual_svc.merge_tracks(
+            dataset_id, scene_token, flag["manual_track_id"], selected["manual_track_id"])
+    except ValueError as e:
+        st.error(str(e))
+        return
+    st.session_state.pop(S.BOXFIT_MANUAL_MERGE, None)
+    # 合体で選択中の行が消えることがあるので、結合後のトラックのこの sample の箱を選び直す
+    token = selected["sample_token"]
+    st.session_state[S.BOXFIT_MANUAL_SELECTED] = next(
+        (b["id"] for b in manual_svc.load_boxes(dataset_id, scene_token, sample_tokens=[token])
+         .get(token, []) if b["manual_track_id"] == flag["manual_track_id"]), None)
+    size = "手修正の寸法" if result["size_source"] == "manual" else "寸法補正"
+    st.toast(f"track {flag['manual_track_id']} に結合しました（{result['num_boxes']} 個、"
+             f"合体 {result['num_combined']} Sample、ラベル {result['label']}、{size}）")
+    st.rerun()
+
+
+def _render_depth_checkbox() -> None:
+    """Depth Instances チェックボックス（編集中も通常時も同じキーで描く）。"""
+    S.init_sticky(W_DEPTH, OPT_DEPTH, True)
+    st.checkbox("Depth Instances", key=W_DEPTH,
+                on_change=S.sync_sticky, args=(W_DEPTH, OPT_DEPTH),
+                help="オフにすると BEV に LiDAR 点群だけを表示する")
+
+
+def _render_merge_controls(
+    dataset_id: str, scene_token: str, flag: dict[str, Any] | None,
+    selected: dict[str, Any] | None,
+) -> None:
+    """右下段: Select for Merge / Merge with Selected / Cancel Merge."""
+    if st.button("Select for Merge", width="stretch",
+                 disabled=selected is None or flag is not None,
+                 help="選択中のボックスのトラックを結合先にする（結合後のトラック ID になる）"):
+        st.session_state[S.BOXFIT_MANUAL_MERGE] = {
+            "manual_track_id": selected["manual_track_id"], "label": selected["label"]}
+        st.rerun()
+    can_merge = (flag is not None and selected is not None
+                 and selected["manual_track_id"] != flag["manual_track_id"])
+    merge_col, cancel_col = st.columns(2)
+    if merge_col.button("Merge with Selected", type="primary", width="stretch",
+                        disabled=not can_merge,
+                        help="選択中のボックスのトラックを、Select for Merge のトラックへ結合する"):
+        _merge_with_selected(dataset_id, scene_token, flag, selected)
+    if cancel_col.button("Cancel Merge", width="stretch", disabled=flag is None):
+        st.session_state.pop(S.BOXFIT_MANUAL_MERGE, None)
+        st.rerun()
+    if flag is not None:
+        st.caption(f"結合先: track `{flag['manual_track_id']}`（{flag['label']}）。"
+                   "結合するトラックのボックスを選んで Merge with Selected")
 
 
 # ── カメラ ────────────────────────────────────────────────────────────────────
@@ -378,6 +450,7 @@ def _render_camera(
         caption=f"{channel}  {len(items)} boxes",
         mode=CAM_MODE_VIEW if edit_id else CAM_MODE_SELECT,
         selected_id=ctx["selected_id"],
+        merge_id=ctx["merge_id"],
         edit_id=edit_id,
     )
     return _result_value(result, "select")
@@ -475,6 +548,7 @@ def _render_bev(
         fit_range=fit_range,
         mode=BEV_MODE_EDIT if edit_box else BEV_MODE_SELECT,
         selected_id=ctx["selected_id"],
+        merge_id=ctx["merge_id"],
         edit_id=edit_id,
         edit_box=bev(edit_box) if edit_box else None,
         edit_nonce=edit_nonce,
@@ -601,6 +675,10 @@ def render_manual_mode(
     if selected_id not in box_by_id:
         selected_id = None
     selected = box_by_id.get(selected_id)
+    merge_flag = _merge_flag(dataset_id, scene_token)
+    # 結合先のトラックの、この sample のボックス（強調表示する。無ければ None）
+    merge_id = next((b["id"] for b in boxes if merge_flag
+                     and b["manual_track_id"] == merge_flag["manual_track_id"]), None)
 
     # 左 1/4・中央 1/2・右 1/4 を 3 段に分ける。段ごとに columns を作り、
     # 中段（CAM_BACK / BEV / CAM_FRONT）の位置を左右でそろえる
@@ -674,13 +752,12 @@ def render_manual_mode(
             st.selectbox("Label", options, key=_edit_key(edit["nonce"], "label"),
                          help="Save BBox で、同じトラックの全 Sample のラベルも変更する")
 
-    # ── 右下段: 表示オプション（編集中は出さない）──
+    # ── 右下段: 表示オプション（編集中は Depth Instances だけ出す）──
     if not in_edit:
         with bottom_right:
-            S.init_sticky(W_DEPTH, OPT_DEPTH, True)
-            st.checkbox("Depth Instances", key=W_DEPTH,
-                        on_change=S.sync_sticky, args=(W_DEPTH, OPT_DEPTH),
-                        help="オフにすると BEV に LiDAR 点群だけを表示する")
+            _render_merge_controls(dataset_id, scene_token, merge_flag, selected)
+            st.divider()
+            _render_depth_checkbox()
             S.init_sticky(W_COLOR, OPT_COLOR, COLOR_MODE_LABEL)
             st.radio("Instance Color", COLOR_MODES, key=W_COLOR, horizontal=True,
                      on_change=S.sync_sticky, args=(W_COLOR, OPT_COLOR))
@@ -693,12 +770,15 @@ def render_manual_mode(
             enabled_labels = render_label_legend(
                 labels, counts=counts, key_prefix=LEGEND_PREFIX)
     else:
+        # Depth Instances は点群の位置精度を見ながら編集するため、編集中も出す
+        with bottom_right:
+            _render_depth_checkbox()
         # 編集中に描かないウィジェットは、キーを消しておく（値は正規キーに残る）。
         # キーを残したまま再表示すると、フロントエンドは捨てた状態の代わりに既定値
         # （凡例は未チェック、ラジオ・プルダウンは先頭）で表示し、次の操作でその値を
         # 送り返す（凡例が全て外れてボックスが消える）。消しておけば再表示の実行で
         # 正規キーから初期値を入れ直し、フロントエンドへ送れる
-        for key in (W_DEPTH, W_COLOR, W_TEXT, W_ADD_LABEL):
+        for key in (W_COLOR, W_TEXT, W_ADD_LABEL):
             st.session_state.pop(key, None)
         forget_legend_widgets(labels, LEGEND_PREFIX)
         enabled_labels = enabled_legend_labels(labels, LEGEND_PREFIX)
@@ -741,6 +821,7 @@ def render_manual_mode(
         "frame_tokens": tuple(f["token"] for f in camera_frames),
         "reference_ego_pose": reference_ego_pose,
         "selected_id": selected_id,
+        "merge_id": None if in_edit else merge_id,
         "source_run_id": msample["source_params_id"],
     }
     clicks: list[str | None] = []

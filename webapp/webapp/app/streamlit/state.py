@@ -66,6 +66,7 @@ BOXFIT_VIEW_RUN_ID = "sel_boxfit_view_run"
 BOXFIT_MANUAL_MODE = "sel_boxfit_manual_mode"          # manual 編集モード中か
 BOXFIT_MANUAL_EDIT = "sel_boxfit_manual_edit"          # 編集中のボックス
 BOXFIT_MANUAL_SELECTED = "sel_boxfit_manual_selected"  # 選択中の manual ボックスの id
+BOXFIT_MANUAL_MERGE = "sel_boxfit_manual_merge"        # Select for Merge で選んだトラック
 
 # 各推論ステップの実行単位（*Params.id）。ページ間で引き継ぐ
 DET2D_PARAMS_ID = "sel_det2d_params_id"
@@ -90,6 +91,7 @@ _CASCADE: dict[str, tuple[str, ...]] = {
                  BOXFIT_JOB_ID, BOXFIT_PENDING_RUN_ID, BOXFIT_RESULTS,
                  BOXFIT_PARTIAL_SINCE, BOXFIT_SAVED_JOB_ID, BOXFIT_VIEW_RUN_ID,
                  BOXFIT_MANUAL_MODE, BOXFIT_MANUAL_EDIT, BOXFIT_MANUAL_SELECTED,
+                 BOXFIT_MANUAL_MERGE,
                  DET2D_PARAMS_ID, TRACKING_PARAMS_ID, DEPTH_PARAMS_ID),
     SCENE_TOKEN: (SAMPLE_IDX, DET2D_JOB_ID,
                   DET2D_RESULTS, DET2D_PARTIAL_SINCE,
@@ -100,6 +102,7 @@ _CASCADE: dict[str, tuple[str, ...]] = {
                   BOXFIT_JOB_ID, BOXFIT_PENDING_RUN_ID, BOXFIT_RESULTS,
                   BOXFIT_PARTIAL_SINCE, BOXFIT_SAVED_JOB_ID, BOXFIT_VIEW_RUN_ID,
                   BOXFIT_MANUAL_MODE, BOXFIT_MANUAL_EDIT, BOXFIT_MANUAL_SELECTED,
+                 BOXFIT_MANUAL_MERGE,
                   DET2D_PARAMS_ID, TRACKING_PARAMS_ID, DEPTH_PARAMS_ID),
     DET2D_PARAMS_ID: (TRACKING_PARAMS_ID, DEPTH_PARAMS_ID),
     TRACKING_PARAMS_ID: (DEPTH_PARAMS_ID,),
@@ -141,6 +144,7 @@ def clear_all() -> None:
                 BOXFIT_JOB_ID, BOXFIT_PENDING_RUN_ID, BOXFIT_RESULTS,
                 BOXFIT_PARTIAL_SINCE, BOXFIT_SAVED_JOB_ID, BOXFIT_VIEW_RUN_ID,
                 BOXFIT_MANUAL_MODE, BOXFIT_MANUAL_EDIT, BOXFIT_MANUAL_SELECTED,
+                 BOXFIT_MANUAL_MERGE,
                 DET2D_PARAMS_ID, TRACKING_PARAMS_ID, DEPTH_PARAMS_ID):
         st.session_state.pop(key, None)
 

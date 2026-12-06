@@ -213,10 +213,11 @@ class DepthBoxFittingManualRepository:
     def list_track_boxes(
         self, dataset_id: str, scene_token: str, manual_track_id: str
     ) -> list[dict[str, Any]]:
-        """シーン内で同じトラックのボックス（全 sample）."""
+        """シーン内で同じトラックのボックス（全 sample。updated_at 付き）."""
         columns = [getattr(BoxFittingManualBox, k) for k in BOX_FIELDS]
         stmt = (
-            select(BoxFittingManualBox.id, BoxFittingManualSample.sample_token, *columns)
+            select(BoxFittingManualBox.id, BoxFittingManualSample.sample_token,
+                   BoxFittingManualBox.updated_at, *columns)
             .join(BoxFittingManualSample,
                   BoxFittingManualSample.id == BoxFittingManualBox.manual_sample_id)
             .where(

@@ -36,6 +36,7 @@ project-root/
     │   └── estimate_track_noise.py          # Track Smoother の観測ノイズ・プロセスノイズを GT から推定
     ├── common/                              # webapp・inference の共有モジュール（両コンテナの /opt/shared/common に :ro マウント）
     │   ├── box_ops.py                       # 2D ボックスの基本演算（IoU/IoS 等）
+    │   ├── box_merge.py                     # 複数の 3D ボックスの合体（Box-Orient Based Merge と manual 編集の Merge with Selected で共有）
     │   ├── box_size.py                      # 3D ボックスの寸法補正（見えている面を固定して当て直す。Box Fitting と manual 編集で共有）
     │   ├── mask_rle.py                      # インスタンスマスクの RLE 表現
     │   ├── point_ops.py                     # 点群の間引き
