@@ -32,6 +32,7 @@ from app.models.ann_intermediate import (
 from app.models.annotation import SOURCE_MANUAL, Category, Instance, SampleAnnotation
 from app.repositories.depth_boxfitting import DepthBoxFittingRepository
 from app.repositories.depth_boxfitting_manual import DepthBoxFittingManualRepository
+from app.repositories.manual_refs import block_message as manual_ref_block_message  # noqa: F401（ページから使う）
 from app.repositories.scene import SceneRepository
 from app.repositories.sensor import SensorRepository
 from app.services import inference_client

@@ -27,13 +27,13 @@ from app.models.ann_intermediate import (
     RUN_STATUS_RUNNING,
     RUN_STATUS_SUCCEEDED,
     BoxFitting3D,
-    BoxFittingManualSample,
     DepthEstimation,
     DepthEstimationParams,
     InstanceTracking2DParams,
     LidarPointcloud,
 )
 from app.models.annotation import SampleAnnotation
+from app.repositories.manual_refs import depth_run_manual_count, ensure_not_referenced
 
 # 点群 JSON を含む行は重いので、挿入チャンクは小さめにする
 CHUNK_SIZE = 500
@@ -261,12 +261,8 @@ class DepthBoxFittingRepository:
             .scalar_subquery()
         )
         # この run を点群表示に使っている manual の sample 数。
-        # 参照されている run は自動削除しない（手で消すときは警告する）
-        nbr_manual_samples = (
-            select(func.count()).select_from(BoxFittingManualSample)
-            .where(BoxFittingManualSample.source_params_id == DepthEstimationParams.id)
-            .scalar_subquery()
-        )
+        # 参照されている run は自動削除も手での削除もできない
+        nbr_manual_samples = depth_run_manual_count()
         stmt = (
             select(
                 DepthEstimationParams,
@@ -553,7 +549,10 @@ class DepthBoxFittingRepository:
         DepthEstimation / LidarPointcloud / BoxFitting3D と、
         この run が生成した SampleAnnotation は CASCADE で消える。
         DERIVED_ROOT のファイルはサービス層で削除すること。
+        manual 編集から参照されていれば RunReferencedByManualError。
         """
+        ensure_not_referenced(self.session, DepthEstimationParams,
+                              depth_run_manual_count(), params_id)
         self.session.execute(
             delete(DepthEstimationParams.__table__)
             .where(DepthEstimationParams.__table__.c.id == params_id)

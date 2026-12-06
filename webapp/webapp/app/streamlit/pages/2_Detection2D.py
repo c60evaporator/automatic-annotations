@@ -53,6 +53,7 @@ from app.services import detection2d_manual_service as manual_svc
 from app.models.ann_intermediate import RUN_STATUS_SUCCEEDED
 from app.services.sample_service import get_skipped_sample_indices
 from app.services.frame_image import get_keyframe_image
+from app.services.depth_boxfitting_manual_service import manual_ref_block_message
 from app.streamlit import state as S
 from app.streamlit.det2d_manual_mode import render_manual_mode
 from app.streamlit.components.sample_token import render_sample_token
@@ -563,7 +564,10 @@ with param_col:
                             f"この run は Instance Tracking {target['nbr_tracking_runs']} 件から"
                             "参照されています。削除すると連鎖して消えます。"
                         )
-                    if st.button("削除", width="content"):
+                    blocked = bool(target["nbr_manual_samples"])
+                    if blocked:
+                        st.info(manual_ref_block_message(target["nbr_manual_samples"]))
+                    if st.button("削除", width="content", disabled=blocked):
                         delete_run(selected_run)
                         if current == selected_run:
                             st.session_state.pop(RESULTS, None)

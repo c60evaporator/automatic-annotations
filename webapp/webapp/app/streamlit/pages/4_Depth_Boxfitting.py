@@ -52,6 +52,7 @@ from app.services.inference_client import (
     is_available,
     submit_boxfitting,
 )
+from app.services.depth_boxfitting_manual_service import manual_ref_block_message
 from app.streamlit import state as S
 from app.streamlit.boxfit_manual_mode import render_manual_mode
 from app.streamlit.components.sample_token import render_sample_token
@@ -1938,12 +1939,10 @@ with param_col:
                             f"この run は 3D アノテーションを {target['nbr_annotations']} 件"
                             "生成しています。削除すると一緒に消えます。"
                         )
-                    if target["nbr_manual_samples"]:
-                        st.warning(
-                            "この run は manual編集の点群表示に使われています"
-                            "（削除しても manual のボックスは残ります）"
-                        )
-                    if st.button("削除", width="content"):
+                    blocked = bool(target["nbr_manual_samples"])
+                    if blocked:
+                        st.info(manual_ref_block_message(target["nbr_manual_samples"]))
+                    if st.button("削除", width="content", disabled=blocked):
                         delete_run(selected_run)
                         if current == selected_run:
                             st.session_state.pop(VIEW_RUN_ID, None)

@@ -267,6 +267,8 @@ class Settings(BaseSettings):
     # （基準 ego 座標。自車前方の距離 [m] と、他のボックスが無いときの底面の z [m]）
     MANUAL_BOX3D_ADD_FORWARD_M: float = 10.0
     MANUAL_BOX3D_ADD_BOTTOM_Z: float = 0.0
+    # Depth Boxfitting の manual 編集の BEV の高さ [px]（ボックス編集中も共通）
+    MANUAL_BEV_HEIGHT_PX: int = 360
     # Show All Cameras の 3 列 2 段の並び（上段 FRONT、下段 BACK）
     MANUAL_CAM_GRID_ORDER: list[list[str]] = [
         ["CAM_FRONT_LEFT", "CAM_FRONT", "CAM_FRONT_RIGHT"],

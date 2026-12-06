@@ -42,6 +42,7 @@ from app.services.instance_tracking_service import (
     save_tracking_run,
 )
 from app.services.sample_service import get_skipped_sample_indices
+from app.services.depth_boxfitting_manual_service import manual_ref_block_message
 from app.streamlit import state as S
 from app.streamlit.components.sample_token import render_sample_token
 from app.streamlit.components.det2d_viewer import render_label_legend
@@ -503,7 +504,10 @@ with param_col:
                         f"この run は Depth Estimation {target['nbr_depth_runs']} 件から"
                         "参照されています。削除すると連鎖して消えます。"
                     )
-                if st.button("削除", width="content"):
+                blocked = bool(target["nbr_manual_samples"])
+                if blocked:
+                    st.info(manual_ref_block_message(target["nbr_manual_samples"]))
+                if st.button("削除", width="content", disabled=blocked):
                     delete_run(selected_run)
                     if current == selected_run:
                         st.session_state.pop(RESULTS, None)

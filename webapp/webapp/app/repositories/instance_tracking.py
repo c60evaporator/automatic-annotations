@@ -26,6 +26,7 @@ from app.models.ann_intermediate import (
     InstanceTracking2D,
     InstanceTracking2DParams,
 )
+from app.repositories.manual_refs import ensure_not_referenced, tracking_run_manual_count
 
 CHUNK_SIZE = 1_000
 
@@ -202,6 +203,7 @@ class InstanceTrackingRepository:
                 InstanceTracking2DParams,
                 nbr_instances.label("nbr_instances"),
                 nbr_depth.label("nbr_depth_runs"),
+                tracking_run_manual_count().label("nbr_manual_samples"),
             )
             .where(
                 InstanceTracking2DParams.dataset_id == dataset_id,
@@ -213,10 +215,12 @@ class InstanceTrackingRepository:
             stmt = stmt.where(InstanceTracking2DParams.status == status)
 
         out: list[dict[str, Any]] = []
-        for row, nbr, refs in self.session.execute(stmt):
+        for row, nbr, refs, manual_refs in self.session.execute(stmt):
             data = _run_to_dict(row)
             data["nbr_instances"] = nbr
             data["nbr_depth_runs"] = refs
+            # 後段の Depth run を Depth Boxfitting の manual が参照している sample 数（削除できない）
+            data["nbr_manual_samples"] = manual_refs
             out.append(data)
         return out
 
@@ -374,6 +378,12 @@ class InstanceTrackingRepository:
     # ── 削除・プルーニング ────────────────────────────────────────────────
 
     def delete_run(self, params_id: str) -> None:
+        """run を削除する（後段の Depth run は CASCADE で消える）.
+
+        後段の Depth run が manual 編集から参照されていれば RunReferencedByManualError。
+        """
+        ensure_not_referenced(self.session, InstanceTracking2DParams,
+                              tracking_run_manual_count(), params_id)
         self.session.execute(
             delete(InstanceTracking2DParams.__table__)
             .where(InstanceTracking2DParams.__table__.c.id == params_id)

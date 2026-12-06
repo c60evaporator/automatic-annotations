@@ -70,7 +70,7 @@
 - `detection_2d_params`テーブルに当該Sceneのレコードがあれば、param_col中央下部の「保存済みの推論結果（N 件）」エクスパンダーに、ラジオボタン付きでレコード一覧をリスト表示する。
     - 各行には表示中のrunを示す「★」、開始時刻、`status`、ボックス数、Sample Interval、参照している`instance_tracking_2d_params`の件数（参照されている場合のみ）、run ID（`tools/`の調査スクリプトに渡すため）を表示する。リストの下には「この run を表示」と「削除」ボタンを設置し、押すと以下のように動作する
         - 「この run を表示」ボタン: 押すと後述のview_colで表示される「推論バウンディングボックス」をラジオボタン選択したレコードのものに切り替える（選択中のrunが表示中なら押せない）
-        - 「削除」ボタン: 押すと選択した`detection_2d_params`テーブルのレコードと、CASCADEで紐づく`detection_2ds`テーブルのレコードも削除される。選択中のrunがInstance Trackingから参照されている場合は、「削除すると連鎖して消えます」という警告をボタンの上に表示する（CASCADEで紐づくInstance Tracking、Depth Boxfitting関係のレコードも削除されるため）
+        - 「削除」ボタン: 押すと選択した`detection_2d_params`テーブルのレコードと、CASCADEで紐づく`detection_2ds`テーブルのレコードも削除される。選択中のrunがInstance Trackingから参照されている場合は、「削除すると連鎖して消えます」という警告をボタンの上に表示する（CASCADEで紐づくInstance Tracking、Depth Boxfitting関係のレコードも削除されるため）。その先のDepth BoxfittingのrunをDepth Boxfittingのmanual編集が参照している場合は、ボタンを無効化して理由を表示する（[manualが参照するrun](#manualが参照するrun)参照）
     - 保存済みのmanual編集レコードがあればrunに加えてラジオボタンの選択肢に含め、デフォルトの選択肢とする
     - 「保存済みの推論結果」の選択に応じ、以下のように後述のmanual編集モードに入れるようにする
         - manualのレコードを選択しているとき: 「このrunを表示」ボタンの横に「manual編集」ボタンを設置し、これを押すと既存のmanualバウンディングボックスを表示した状態でmanual編集モードに入る
@@ -174,7 +174,7 @@ manual編集モードは、以下のようなUIとする
     - 保存は1トランザクションで一括追加（キャンセル時の後始末が楽になる）
 - `instance_tracking_2d_params`テーブルに当該Sceneのレコードがあれば、param_col中央下部の「保存済みの推論結果（N 件）」エクスパンダーに、ラジオボタン付きでレコード一覧をリスト表示する。各行には表示中のrunを示す「★」、開始時刻、`status`、インスタンス数・トラック数、Sweeps per Sample、方式（fwd / fwd+bwd。Miss Detection Track Mergeを行ったrunは+miss）、プロンプトにmanualを使ったrunはその出所（prompt=manual / prompt=run+manual優先）、参照している`depth_estimation_params`の件数（参照されている場合のみ）、run IDを表示する。リストの下には「この run を表示」と「削除」ボタンを設置し、押すと以下のように動作する
     - 「この run を表示」ボタン: 押すと後述のview_colで表示されるインスタンスマスク等の情報をラジオボタン選択したレコードのものに切り替える
-    - 「削除」ボタン: 押すと選択した`instance_tracking_2d_params`テーブルのレコードと、CASCADEで紐づく`instance_tracking_2ds`テーブルのレコードも削除される。選択中のrunがDepth Estimationから参照されている場合は、「削除すると連鎖して消えます」という警告をボタンの上に表示する（CASCADEで紐づくDepth Boxfitting関係のレコードも削除されるため）
+    - 「削除」ボタン: 押すと選択した`instance_tracking_2d_params`テーブルのレコードと、CASCADEで紐づく`instance_tracking_2ds`テーブルのレコードも削除される。選択中のrunがDepth Estimationから参照されている場合は、「削除すると連鎖して消えます」という警告をボタンの上に表示する（CASCADEで紐づくDepth Boxfitting関係のレコードも削除されるため）。その先のDepth BoxfittingのrunをDepth Boxfittingのmanual編集が参照している場合は、ボタンを無効化して理由を表示する（[manualが参照するrun](#manualが参照するrun)参照）
 - view_colに表示するrunは、推論実施前は「最新の成功した`depth_estimation_params`が参照しているrun → 最新の成功したrun」の優先順で決め、推論実施後は保存した推論結果のrunとする（「この run を表示」で切り替え可能）
 - param_col最下部に、表示するsampleを選択するためのSelect Sampleスライダを設置。Detection2D画面と異なり、全てのSampleを選択できるようにする（トラッキングはIntervalの間のフレームにも実行されるため）。Sample選択だとキーフレーム以外は選択できなくなるが、これで特に問題ない（キーフレーム以外のフレームは推論のトラッキング伝播には使用するが、結果自体は使用しないため表示できなくとも良い）
     - 例外として、continuous_idのrunでCompare propagationをチェックしている間は、プロンプトを与えたsample（表示中のrunのSample Interval間隔のsample）のみ選択できる（それ以外のsampleには伝播結果しか無く、比較の意味がないため）
@@ -325,7 +325,7 @@ manual編集モードは、以下のようなUIとする
     - 保存後、同じ(dataset_id, scene_token)のrunが`settings.DEPTH_MAX_RUNS_PER_SCENE`件を超えていれば、新しい順に上限件数を残し、それより古いrunのうちmanual編集レコードが参照していないものを削除する（CASCADEで紐づく`depth_estimations`、`lidar_pointclouds`、`box_fittings`、`sample_annotations`テーブルのレコードと、`DERIVED_ROOT`配下の派生ファイルも削除される）
 - `depth_estimation_params`テーブルに当該Sceneのレコードがあれば、param_col中央下部の「保存済みの推論結果（N 件）」エクスパンダーに、ラジオボタン付きでレコード一覧をリスト表示する。各行には表示中のrunを示す「★」、開始時刻、`status`、フィッティング成功数 / 全インスタンス数、生成したアノテーション数、Use LiDAR、run ID（`tools/check_depth_boxfitting.py`の`--run`に渡すため）を表示する。リストの下には「この run を表示」と「削除」ボタンを設置し、押すと以下のように動作する
     - 「この run を表示」ボタン: 押すと後述のview_colで表示される点群や3Dバウンディングボックス等の情報をラジオボタン選択したレコードのものに切り替える。manualのレコードを選択しているときは、各タブをmanual表示（後述の「通常画面でのmanual表示」）に切り替える
-    - 「削除」ボタン: 押すと選択した`depth_estimation_params`テーブルのレコードと、CASCADEで紐づく`depth_estimations`、`lidar_pointclouds`、`box_fittings`、`sample_annotations`テーブルのレコード、および`DERIVED_ROOT`配下の派生ファイルも削除される。選択中のrunが3Dアノテーションを生成している場合は、「削除すると一緒に消えます」という警告をボタンの上に表示する
+    - 「削除」ボタン: 押すと選択した`depth_estimation_params`テーブルのレコードと、CASCADEで紐づく`depth_estimations`、`lidar_pointclouds`、`box_fittings`、`sample_annotations`テーブルのレコード、および`DERIVED_ROOT`配下の派生ファイルも削除される。選択中のrunが3Dアノテーションを生成している場合は、「削除すると一緒に消えます」という警告をボタンの上に表示する。Depth Boxfittingのmanual編集が参照しているrunは、ボタンを無効化して理由を表示する（[manualが参照するrun](#manualが参照するrun)参照）
 - view_colに表示するrunは、推論実施前は最新の成功したrunとし、推論実施後は保存した推論結果のrunとする（「この run を表示」で切り替え可能）。表示するrunが無い場合、各タブには「保存済みの推論結果がありません。」と表示する
     - 当該シーンにmanual編集レコードがあれば、推論実施前（ページを開いた時点）はmanual表示とする（Detection2Dページと同じ）。manual編集モードに入ると、抜けた後もmanual表示とする。推論を実施したら、保存した推論結果のrunの表示に切り替える
 - param_col最下部に、表示するsampleを選択するためのSelect Sampleスライダを設置し、全てのSampleを選択できるようにする（初期値は中央）
@@ -508,7 +508,12 @@ manual編集モードは、以下のようなUIとする
         - `source_member_keys`: 引き継ぎ元のrunでこの箱にまとめられたインスタンスの鍵（`box_merged_track_id`、無ければ`global_track_id`、それも無ければ`<カメラ>:<track_id>`）のリスト。通常画面のmanual表示で、runの点群をmanualのトラックの色で描くために使う。Merge with Selectedで合体したら両方の鍵を持たせる（Add BBoxの箱は空）
         - `track_smoother_record`: 最後のRerun Track Smootherの記録（`motion_correction`（推論runの`fit_metrics["motion_correction"]`と同じ形）と`motion_corrected`（寸法補正前のボックス））。通常画面のmanual表示のTrack Smootherタブで使う
     - `box_fitting_manual_scenes`: シーンごとに1行。manualのボックスを最後に変更した日時（`edited_at`。`source='manual'`のアノテーションを作り直すたびに更新する）と、最後のRerun Track Smootherの日時・診断（`track_smoother_ran_at`・`track_smoother_diagnostics`。推論runの`track_smoother_diagnostics`と同じ形）を持つ
-    - 点群・凸包の表示は、`source_params_id`のrunの保存値を読む。manualが参照しているrunは、runの保持上限による自動削除の対象から外す。「削除」ボタンで消す場合は「manual編集の点群表示に使われています」という警告をボタンの上に表示する（消した後もmanualのボックスは残る）
+    - 点群・凸包の表示は、`source_params_id`のrunの保存値を読む。manualが参照しているrunは削除できない（下記）
+    - <a id="manualが参照するrun"></a>manualが参照するrun: manualの点群表示が壊れないよう、manualのsampleが`source_params_id`で参照しているDepth Boxfittingのrunと、CASCADEでそのrunを消す上流のrun（そのrunの入力のInstance Trackingのrunと、さらにその入力のDetection2Dのrun）は削除できない
+        - 3ページの「削除」ボタンを無効化し、「この run は Depth Boxfitting の manual編集（N sample）から参照されているため削除できません。先に manual 編集モードの Delete Scene Boxes で manual を削除してください」と表示する（Nは参照しているmanualのsample数。各runの`nbr_manual_samples`）
+        - runの保持上限による自動削除も行わない（Depth Boxfittingのrunは`nbr_manual_samples`で、上流のrunは後段から参照されていることで対象外になる）
+        - サービスの`delete_run`も、参照されていれば`RunReferencedByManualError`を投げる（`app/repositories/manual_refs.py`）。Depth Boxfittingのrunは、DBの行を消せた後に派生ファイルを消す
+        - DBでも`source_params_id`の外部キーをON DELETE指定なし（NO ACTION）にして、参照中のrunの行を消せないようにする。NO ACTIONは文の終わりに検査されるので、データセット・シーンの削除でrunとmanualが一緒にCASCADEで消える場合は通る
 - 「保存済みの推論結果」エクスパンダーには、manual編集レコードがあればrunに加えてラジオボタンの選択肢に含め、デフォルトの選択肢とする。選択に応じ、以下のようにmanual編集モードに入れるようにする（Detection2Dページと同じ規則）
     - manualのレコードを選択しているとき: 「manual編集」ボタンを設置し、これを押すと既存のmanualボックスを表示した状態でmanual編集モードに入る
     - manualレコードが存在せず、`status='succeeded'`の自動のrunレコードを選択しているとき: 「manual編集」ボタンを設置し、これを押すと選択中のrunのボックスを引き継いでmanual編集モードに入る。この時点で、runの全サンプル分の`box_fitting_manual_samples`（status="auto-annotated"）と、runの最終ボックス（`is_primary`かつ`status="fitted"`の行。トラックIDはglobal_track_id）の`box_fitting_manual_boxes`をCreateする
@@ -540,7 +545,7 @@ manual編集モードは、以下のようなUIとする
     - center_view_col
         - 3段に分けて以下のように表示
             - 上段: 左右に分けて、左側にはCAM_BACK_LEFT、右側にはCAM_FRONT_LEFTのカメラ画像にボックスを3Dで重ねた表示
-            - 中段: BEV画面上に点群とボックスを重ねて表示（Box Fittingタブと似た表示）
+            - 中段: BEV画面上に点群とボックスを重ねて表示（Box Fittingタブと似た表示）。高さは`settings.MANUAL_BEV_HEIGHT_PX`（ボックス編集モードでも共通）
             - 下段: 左右に分けて、左側にはCAM_BACK_RIGHT、右側にはCAM_FRONT_RIGHTのカメラ画像にボックスを3Dで重ねた表示
     - right_view_col
         - 3段に分けて以下のように表示
@@ -605,13 +610,6 @@ manual編集モードは、以下のようなUIとする
                             - 結合後は、結合後のトラックの選択中のSampleのボックスを選択状態にし、Select for Mergeフラグを解除する
                     - Cancel Mergeボタン: 普段は無効化されているが、Select for Mergeフラグが立っている間は有効化される（他のボックスを選んでいなくても解除できるようにする）。押すとSelect for Mergeフラグがキャンセルされる
                     - Select for Mergeフラグが立っている間は、ボタンの下に結合先のトラックIDとラベルを表示する。フラグはトラック単位で持ち、Sampleを移動しても保持する（結合先のトラックのボックスは各Sampleで強調表示する）。結合先のトラックが削除されたらフラグを解除する
-                    - Depth Instancesチェックボックス: チェックしているときはLiDARとDepth点群両方を表示し、チェックしていないときはLiDAR点群のみを表示する
-                    - Instance Colorラジオボタン
-                        - Label
-                        - Global Track
-                    - Instance Textラジオボタン
-                        - Label
-                        - Global Track
                     - Rerun Track Smoother: 現在のボックスに対してTrack Smoother以降の処理（初回平滑化、静止判定、静止判定結果に応じたトラックの補正と結合、結合したトラックの高さ補正・幅補正・長さ補正）を実施。
                         - 手修正したボックスには固定フラグをつけておき、補正対象としない。未修正のボックスのみを補正対象とする
                         - 手修正のボックスを含むトラック（結合後のトラックも含む）は、高さ・幅・長さ補正をラベルごとの方式（`settings.BOX_HEIGHT_CORRECTIONS`等）で求めず、手修正したボックスの寸法に揃える（Save BBoxで同じトラックの他フレームへ当て直した寸法が、補正で上書きされないようにするため。当て直し方はSave BBoxと同じく、高さは底面を固定し、幅・長さは見えている面を固定する）。手修正のボックスが複数あって寸法が異なる場合は、最後に手修正したボックスの寸法を使う
@@ -624,6 +622,13 @@ manual編集モードは、以下のようなUIとする
                             - 結果の記録（ボックスごとの`track_smoother_record`と、シーンの`track_smoother_diagnostics`・`track_smoother_ran_at`）を保存し、通常画面のmanual表示のTrack Smootherタブに表示する
                             - 確認ダイアログは挟まず即座に実行し、更新したボックス数（中心1 cm・寸法1 mm・yaw 1e-4 rad以上の変化、またはトラックIDの変更）・結合したトラック数・手修正の寸法に揃えたトラック数をトーストで表示する
                             - 推論結果の最終ボックスに再実行しても元に戻るわけではない（静止トラックの角度補正は周囲の静止トラックの補正後の角度と比べ、移動トラックは補正後の位置で平滑化し直すため）。scene-0005では710個中16個のyawが変わった（多くは向きの意味が無いtraffic_cone）
+                    - Depth Instancesチェックボックス: チェックしているときはLiDARとDepth点群両方を表示し、チェックしていないときはLiDAR点群のみを表示する
+                    - Instance Colorラジオボタン
+                        - Label
+                        - Global Track
+                    - Instance Textラジオボタン
+                        - Label
+                        - Global Track
                     - ラベル色の凡例
                 - バウンディングボックス編集モードのとき
                     - Depth Instancesチェックボックス: チェックしているときはLiDARとDepth点群両方を表示し、チェックしていないときはLiDAR点群のみを表示する

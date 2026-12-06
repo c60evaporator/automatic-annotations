@@ -978,9 +978,11 @@ class BoxFittingManualSample(Base):
         String, nullable=False, server_default=text(f"'{MANUAL_STATUS_AUTO_ANNOTATED}'")
     )
     # ボックスを引き継いだ run。点群・凸包の表示はこの run の保存値を読む。
-    # 参照されている run は保持上限による自動削除から外す（手で消すと NULL になる）
+    # 参照されている run（と CASCADE でこの run を消す上流の run）は削除できない。
+    # ON DELETE は指定しない（NO ACTION）。文の終わりに検査されるので、データセット・
+    # シーンの削除で run と manual が一緒に CASCADE で消える場合は通る
     source_params_id: Mapped[str | None] = mapped_column(
-        ForeignKey("depth_estimation_params.id", ondelete="SET NULL"), nullable=True, index=True
+        ForeignKey("depth_estimation_params.id"), nullable=True, index=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

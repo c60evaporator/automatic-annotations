@@ -83,6 +83,7 @@ project-root/
     │       │   ├── depth_boxfitting_manual.py # manual 編集した 3D ボックス（sample 単位）のクエリ
     │       │   ├── instance_tracking.py     # Instance Tracking run と結果のクエリ
     │       │   ├── depth_boxfitting.py      # 深度推定＋Box Fitting run と結果のクエリ
+    │       │   ├── manual_refs.py           # manual 編集から参照されている run の数え上げと削除ガード
     │       │   └── nuscenes_export.py       # エクスポート対象行の取り出し
     │       ├── services/                    # ビジネスロジック層（Streamlit非依存。frame_image.py のみキャッシュ付き）
     │       │   ├── inference_client.py      # 推論サーバーとの通信（ジョブ投入・ポーリング・キャンセル・refilter）

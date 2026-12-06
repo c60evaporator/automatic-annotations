@@ -74,8 +74,6 @@ CAM_TOP_ROW = ("CAM_BACK_LEFT", "CAM_FRONT_LEFT")
 CAM_BOTTOM_ROW = ("CAM_BACK_RIGHT", "CAM_FRONT_RIGHT")
 CAM_LEFT = "CAM_BACK"
 CAM_RIGHT = "CAM_FRONT"
-# 中段の BEV の高さ [px]（左右の CAM_BACK / CAM_FRONT と釣り合う程度）
-BEV_HEIGHT = 420
 # BEV へ送る点数の上限（再実行のたびに送るので、表示に要る程度に抑える）
 BEV_MAX_POINTS = 20_000
 # カメラ画像を送るときの最大幅 [px]（1/4〜1/8 幅の列に出すので元解像度は要らない）
@@ -585,7 +583,7 @@ def _render_bev(
     result = bev_box_editor(
         key=BEV_KEY,
         view_key=ctx["sample_token"],
-        height=BEV_HEIGHT,
+        height=get_settings().MANUAL_BEV_HEIGHT_PX,
         groups=payload,
         boxes=[bev(b) for b in boxes],
         fit_range=fit_range,
@@ -807,6 +805,11 @@ def render_manual_mode(
     if not in_edit:
         with bottom_right:
             _render_merge_controls(dataset_id, scene_token, merge_flag, selected)
+            if st.button("Rerun Track Smoother", width="stretch",
+                         help="シーン全体のボックスで、平滑化・静止判定・トラックの結合と補正・"
+                              "結合したトラックの寸法補正をやり直す（手修正のボックスは変えない。"
+                              "パラメータは引き継ぎ元の run のもの）"):
+                _rerun_track_smoother(dataset_id, scene_token)
             st.divider()
             _render_depth_checkbox()
             S.init_sticky(W_COLOR, OPT_COLOR, COLOR_MODE_LABEL)
@@ -815,11 +818,6 @@ def render_manual_mode(
             S.init_sticky(W_TEXT, OPT_TEXT, TEXT_MODE_GLOBAL)
             st.radio("Instance Text", TEXT_MODES, key=W_TEXT, horizontal=True,
                      on_change=S.sync_sticky, args=(W_TEXT, OPT_TEXT))
-            if st.button("Rerun Track Smoother", width="stretch",
-                         help="シーン全体のボックスで、平滑化・静止判定・トラックの結合と補正・"
-                              "結合したトラックの寸法補正をやり直す（手修正のボックスは変えない。"
-                              "パラメータは引き継ぎ元の run のもの）"):
-                _rerun_track_smoother(dataset_id, scene_token)
             counts: dict[str, int] = {}
             for b in boxes:
                 counts[b["label"]] = counts.get(b["label"], 0) + 1

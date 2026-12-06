@@ -757,9 +757,10 @@ def delete_run(params_id: str) -> None:
     ファイルを消し忘れると DERIVED_ROOT が肥大し続ける。
     1 run で深度マップ約 140MB + LiDAR 約 140MB あるため影響が大きい。
     """
-    _remove_derived_files(params_id)
+    # manual から参照されていれば DB 側で例外になるので、ファイルは DB の削除後に消す
     with session_scope() as session:
         DepthBoxFittingRepository(session).delete_run(params_id)
+    _remove_derived_files(params_id)
 
 
 def prune_runs(dataset_id: str, scene_token: str, keep: int | None = None) -> list[str]:

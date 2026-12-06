@@ -23,6 +23,7 @@ from app.models.ann_intermediate import (
     Detection2DParams,
     InstanceTracking2DParams,
 )
+from app.repositories.manual_refs import detection_run_manual_count, ensure_not_referenced
 
 # 一度に INSERT する行数
 CHUNK_SIZE = 2_000
@@ -180,6 +181,7 @@ class Detection2DRepository:
                 Detection2DParams,
                 nbr_boxes.label("nbr_boxes"),
                 nbr_tracking.label("nbr_tracking_runs"),
+                detection_run_manual_count().label("nbr_manual_samples"),
             )
             .where(
                 Detection2DParams.dataset_id == dataset_id,
@@ -191,10 +193,12 @@ class Detection2DRepository:
             stmt = stmt.where(Detection2DParams.status == status)
 
         out: list[dict[str, Any]] = []
-        for row, nbr, refs in self.session.execute(stmt):
+        for row, nbr, refs, manual_refs in self.session.execute(stmt):
             data = _run_to_dict(row)
             data["nbr_boxes"] = nbr
             data["nbr_tracking_runs"] = refs
+            # 後段の Depth run を Depth Boxfitting の manual が参照している sample 数（削除できない）
+            data["nbr_manual_samples"] = manual_refs
             out.append(data)
         return out
 
@@ -301,7 +305,10 @@ class Detection2DRepository:
         Detection2D は CASCADE で消える。
         この run を参照するトラッキング run も CASCADE で消えるため、
         UI では削除前に nbr_tracking_runs を見せて確認を取ること。
+        後段の Depth run が manual 編集から参照されていれば RunReferencedByManualError。
         """
+        ensure_not_referenced(self.session, Detection2DParams,
+                              detection_run_manual_count(), params_id)
         self.session.execute(
             delete(Detection2DParams.__table__)
             .where(Detection2DParams.__table__.c.id == params_id)
