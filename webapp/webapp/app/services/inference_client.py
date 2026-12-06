@@ -132,6 +132,12 @@ def refilter_boxfitting(payload: dict[str, Any]) -> dict[str, Any]:
                     timeout=REFILTER_TIMEOUT_SEC, json=payload)
 
 
+def rerun_track_smoother(payload: dict[str, Any]) -> dict[str, Any]:
+    """manual のボックスに Track Smoother 以降の処理をやり直す（同期）."""
+    return _request("POST", "/depth-boxfitting/track-smoother",
+                    timeout=REFILTER_TIMEOUT_SEC, json=payload)
+
+
 # ── Box Orientation Estimation ───────────────────────────────────────────────
 
 def submit_orientation(payload: dict[str, Any]) -> dict[str, Any]:

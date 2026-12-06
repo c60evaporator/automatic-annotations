@@ -96,10 +96,12 @@ class DepthBoxFittingManualRepository:
         scene_token: str,
         *,
         sample_tokens: Iterable[str] | None = None,
+        with_updated_at: bool = False,
     ) -> dict[str, list[dict[str, Any]]]:
         """manual ボックスを {sample_token: [box, ...]} で返す.
 
-        ボックス 0 個の sample も空リストで含める。
+        ボックス 0 個の sample も空リストで含める。with_updated_at なら
+        ボックスの updated_at も付ける（最後に手修正した箱を選ぶのに使う）。
         """
         sample_stmt = select(
             BoxFittingManualSample.id, BoxFittingManualSample.sample_token
@@ -117,6 +119,8 @@ class DepthBoxFittingManualRepository:
             return result
 
         columns = [getattr(BoxFittingManualBox, k) for k in BOX_FIELDS]
+        if with_updated_at:
+            columns.append(BoxFittingManualBox.updated_at)
         box_stmt = (
             select(BoxFittingManualBox.id, BoxFittingManualBox.manual_sample_id, *columns)
             .where(BoxFittingManualBox.manual_sample_id.in_(list(token_of)))
@@ -245,12 +249,18 @@ class DepthBoxFittingManualRepository:
         }])
         return box_id
 
-    def update_box(self, box_id: str, values: dict[str, Any]) -> bool:
-        """指定した列だけを書き換える. 行が無ければ False."""
+    def update_box(self, box_id: str, values: dict[str, Any], *, touch: bool = True) -> bool:
+        """指定した列だけを書き換える. 行が無ければ False.
+
+        touch=False なら updated_at を変えない（手修正の箱のトラック ID だけを
+        付け替えるとき。「最後に手修正した箱」の順番を崩さないため）。
+        """
         table = BoxFittingManualBox.__table__
         values = {k: v for k, v in values.items() if k in BOX_FIELDS}
+        if touch:
+            values["updated_at"] = _utcnow()
         result = self.session.execute(
-            update(table).where(table.c.id == box_id).values(**values, updated_at=_utcnow())
+            update(table).where(table.c.id == box_id).values(**values)
         )
         return bool(result.rowcount)
 

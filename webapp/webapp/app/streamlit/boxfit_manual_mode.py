@@ -7,7 +7,7 @@
 （トラックは manual_track_id）で、点群は引き継ぎ元の run の保存値を表示する。
 
 ボックスはカメラ画像（投影した多角形）でも BEV（矩形）でもクリックで選べ、選択は全ビューで共有する。
-編集中は Save BBox / Cancel Edit を押すまで、sample の移動やシーン単位の操作を無効にする
+編集中は Save BBox / Save to All Frames / Cancel Edit を押すまで、sample の移動やシーン単位の操作を無効にする
 （Streamlit ではスライダーを動かした時点で再実行が走り、移動前に止められないため）。
 """
 from __future__ import annotations
@@ -28,6 +28,7 @@ from app.models.ann_intermediate import (
 )
 from app.services import depth_boxfitting_manual_service as manual_svc
 from app.services.frame_image import get_keyframe_image
+from app.services.inference_client import InferenceServerError
 from app.services.geometry.detection import BOX_EDGES
 from app.services.gt_bev import rebase_boxes_to_ego
 from app.services.label_service import all_labels
@@ -311,6 +312,33 @@ def _confirm_delete_box(dataset_id: str, scene_token: str, box: dict[str, Any]) 
         st.rerun()
 
 
+@st.dialog("Save to All Frames")
+def _confirm_save_all_frames(dataset_id: str, scene_token: str, edit: dict[str, Any]) -> None:
+    track_id = edit["manual_track_id"]
+    counts = manual_svc.track_counts(dataset_id, scene_token, track_id,
+                                     exclude_box_id=edit["box_id"])
+    st.write("このトラックを静止とみなし、編集したボックスのサイズ・位置・角度を全フレームに"
+             f"適用します（トラック {track_id}、{counts['num_boxes']} フレーム）。"
+             f"手修正済みの {counts['num_manual']} 個も上書きされます。")
+    ok_col, cancel_col = st.columns(2)
+    if ok_col.button("Apply", type="primary", width="stretch"):
+        try:
+            result = manual_svc.save_to_all_frames(
+                dataset_id, scene_token, edit["sample_token"], edit["box_id"],
+                _edit_geometry(edit), _edit_label(edit),
+            )
+        except ValueError as e:
+            st.error(str(e))
+            return
+        st.session_state[S.BOXFIT_MANUAL_SELECTED] = result["box_id"]
+        _clear_edit(edit)
+        st.toast(f"トラック {track_id} の全フレーム（他 {result['num_applied']} 個、"
+                 f"うち手修正済み {result['num_overwritten']} 個）に適用しました")
+        st.rerun()
+    if cancel_col.button("Cancel", width="stretch"):
+        st.rerun()
+
+
 @st.dialog("Delete Track")
 def _confirm_delete_track(dataset_id: str, scene_token: str, box: dict[str, Any]) -> None:
     track_id = box["manual_track_id"]
@@ -359,6 +387,21 @@ def _merge_with_selected(
     size = "手修正の寸法" if result["size_source"] == "manual" else "寸法補正"
     st.toast(f"track {flag['manual_track_id']} に結合しました（{result['num_boxes']} 個、"
              f"合体 {result['num_combined']} Sample、ラベル {result['label']}、{size}）")
+    st.rerun()
+
+
+def _rerun_track_smoother(dataset_id: str, scene_token: str) -> None:
+    """manual の全ボックスに Track Smoother 以降の処理をやり直す（推論サーバーの同期 API）."""
+    try:
+        with st.spinner("Track Smoother を実行中..."):
+            result = manual_svc.rerun_track_smoother(dataset_id, scene_token)
+    except (ValueError, InferenceServerError) as e:
+        st.error(f"Rerun Track Smoother に失敗しました: {e}")
+        return
+    linked = result["num_tracks_before"] - result["num_tracks_after"]
+    st.toast(f"Track Smoother を再実行しました（{result['num_boxes']} 個中 "
+             f"{result['num_changed']} 個を更新、トラック結合 {linked} 件、"
+             f"手修正の寸法に揃えたトラック {result['num_manual_size_tracks']} 本）")
     st.rerun()
 
 
@@ -741,16 +784,24 @@ def render_manual_mode(
         else:
             st.markdown("**編集中**" + ("（新規トラック）" if not edit["box_id"]
                                        else f"（track `{edit['manual_track_id']}`）"))
-            save_col, cancel_col = st.columns(2)
+            save_col, all_col = st.columns(2)
             if save_col.button("Save BBox", type="primary", width="stretch",
                                help="寸法・ラベルの変更は同じトラックの全 Sample にも適用する"):
                 _finish_edit(dataset_id, scene_token, edit)
-            if cancel_col.button("Cancel Edit", width="stretch"):
-                _cancel_edit(edit)
+            if all_col.button("Save to All Frames", width="stretch",
+                              disabled=not edit["box_id"],
+                              help="トラックを静止とみなし、編集したボックスのサイズ・位置・角度を"
+                                   "トラックの全 Sample に適用する（新規トラックでは無効）"):
+                _confirm_save_all_frames(dataset_id, scene_token, edit)
+            label_col, cancel_col = st.columns(2, vertical_alignment="center")
             # config に無いラベルのボックスでも、そのラベルを選択肢に残す
             options = labels if edit["label"] in labels else [*labels, edit["label"]]
-            st.selectbox("Label", options, key=_edit_key(edit["nonce"], "label"),
-                         help="Save BBox で、同じトラックの全 Sample のラベルも変更する")
+            # ボタンと高さを揃えるため、ラベル名は出さない
+            label_col.selectbox("Label", options, key=_edit_key(edit["nonce"], "label"),
+                                label_visibility="collapsed",
+                                help="Save BBox で、同じトラックの全 Sample のラベルも変更する")
+            if cancel_col.button("Cancel Edit", width="stretch"):
+                _cancel_edit(edit)
 
     # ── 右下段: 表示オプション（編集中は Depth Instances だけ出す）──
     if not in_edit:
@@ -764,6 +815,11 @@ def render_manual_mode(
             S.init_sticky(W_TEXT, OPT_TEXT, TEXT_MODE_GLOBAL)
             st.radio("Instance Text", TEXT_MODES, key=W_TEXT, horizontal=True,
                      on_change=S.sync_sticky, args=(W_TEXT, OPT_TEXT))
+            if st.button("Rerun Track Smoother", width="stretch",
+                         help="シーン全体のボックスで、平滑化・静止判定・トラックの結合と補正・"
+                              "結合したトラックの寸法補正をやり直す（手修正のボックスは変えない。"
+                              "パラメータは引き継ぎ元の run のもの）"):
+                _rerun_track_smoother(dataset_id, scene_token)
             counts: dict[str, int] = {}
             for b in boxes:
                 counts[b["label"]] = counts.get(b["label"], 0) + 1

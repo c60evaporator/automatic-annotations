@@ -33,6 +33,7 @@ from app.repositories.depth_boxfitting import DepthBoxFittingRepository
 from app.repositories.depth_boxfitting_manual import DepthBoxFittingManualRepository
 from app.repositories.scene import SceneRepository
 from app.repositories.sensor import SensorRepository
+from app.services import inference_client
 from app.services.depth_boxfitting_service import _update_instance_chains
 from app.services.geometry.detection import convex_hull_2d
 from app.services.geometry.pointcloud import transform_ego_to_global
@@ -50,6 +51,10 @@ logger = get_logger(__name__)
 
 # 寸法が変わったとみなす差 [m]（number_input の丸めで動いたことにしない）
 _SIZE_EPS = 1e-3
+
+# Rerun Track Smoother で中心が動いたとみなす差 [m]（グローバル座標を経由した丸めの
+# ずれ（数 mm）を更新に数えない）
+_MOVE_EPS = 0.01
 
 # 代表行と同じボックスにまとめられたメンバー行の状態
 _MEMBER_STATUSES = (BOXFIT_STATUS_FITTED, BOXFIT_STATUS_MERGED)
@@ -357,6 +362,94 @@ def save_box(
     return {"box_id": box_id, "num_resized": num_resized, "num_relabeled": num_relabeled}
 
 
+def track_counts(
+    dataset_id: str, scene_token: str, manual_track_id: str, exclude_box_id: str | None = None,
+) -> dict[str, int]:
+    """トラックのボックス数と、そのうち手修正済みの数（exclude_box_id の箱は手修正に数えない）."""
+    with read_only_session() as session:
+        boxes = DepthBoxFittingManualRepository(session).list_track_boxes(
+            dataset_id, scene_token, manual_track_id)
+    return {"num_boxes": len(boxes),
+            "num_manual": sum(1 for b in boxes
+                              if b.get("manually_modified") and b["id"] != exclude_box_id)}
+
+
+def _move_box_between_egos(
+    geometry: dict[str, Any], source_pose: dict[str, Any], target_pose: dict[str, Any],
+) -> tuple[list[float], float]:
+    """ある sample の基準 ego 座標のボックスを、グローバル座標で動かさずに別 sample の基準 ego 座標へ移す."""
+    center = np.asarray(geometry["center_ego"], dtype=np.float64)
+    yaw = float(geometry["yaw_ego"])
+    ahead = center + np.array([np.cos(yaw), np.sin(yaw), 0.0])
+    moved = ego_to_ego(np.stack([center, ahead]), source_pose, target_pose)
+    d = moved[1] - moved[0]
+    return moved[0].tolist(), float(np.arctan2(d[1], d[0]))
+
+
+def save_to_all_frames(
+    dataset_id: str,
+    scene_token: str,
+    sample_token: str,
+    box_id: str,
+    geometry: dict[str, Any],
+    label: str,
+) -> dict[str, Any]:
+    """編集中のボックスを保存し、トラックを静止とみなして全 sample の箱に同じボックスを当てる.
+
+    寸法とラベルはそのまま、位置・角度はグローバル座標で同じになるよう各 sample の基準 ego 座標へ
+    移して書き込む（手修正済みの箱も上書きする）。トラックに箱が無い sample には作らない。
+    全ての箱に手修正フラグを立て、編集中の箱を最後に更新する（「最後に手修正した箱」にするため）。
+
+    Returns:
+        ``{"box_id", "num_applied", "num_overwritten"}``（num_applied は編集中の箱以外の数）
+    """
+    size = [round(float(v), 3) for v in geometry["size_wlh"]]
+    if min(size) <= 0:
+        raise ValueError("ボックスの大きさは正の値にしてください")
+    edited = {
+        "center_ego": [float(v) for v in geometry["center_ego"]],
+        "yaw_ego": float(geometry["yaw_ego"]),
+    }
+    num_applied = num_overwritten = 0
+    with session_scope() as session:
+        repo = DepthBoxFittingManualRepository(session)
+        old = repo.get_box(box_id)
+        if old is None:
+            raise ValueError("ボックスが見つかりません（削除された可能性があります）")
+        frames = SensorRepository(session).list_frames_by_scene(scene_token, keyframe_only=True)
+        poses = _reference_ego_poses(frames)
+        source_pose = poses.get(sample_token)
+        if source_pose is None:
+            raise ValueError(f"基準 ego 姿勢がありません: {sample_token}")
+        others = [b for b in repo.list_track_boxes(dataset_id, scene_token, old["manual_track_id"])
+                  if b["id"] != box_id]
+        missing = sorted({b["sample_token"] for b in others if b["sample_token"] not in poses})
+        if missing:
+            raise ValueError(f"基準 ego 姿勢が無い sample があります: {missing}")
+        for other in others:
+            center, yaw = _move_box_between_egos(edited, source_pose, poses[other["sample_token"]])
+            repo.update_box(other["id"], {
+                "center_ego": [round(v, 3) for v in center],
+                "size_wlh": size,
+                "yaw_ego": round(yaw, 5),
+                "label": label,
+                "manually_modified": True,
+            })
+            num_applied += 1
+            num_overwritten += bool(other.get("manually_modified"))
+        repo.update_box(box_id, {
+            "center_ego": [round(v, 3) for v in edited["center_ego"]],
+            "size_wlh": size,
+            "yaw_ego": edited["yaw_ego"],
+            "label": label,
+            "manually_modified": True,
+        })
+        _materialize(session, dataset_id, scene_token)
+    logger.info("saved boxfitting manual box %s to all frames of track %s (%d boxes, %d overwritten)",
+                box_id, old["manual_track_id"], num_applied, num_overwritten)
+    return {"box_id": box_id, "num_applied": num_applied, "num_overwritten": num_overwritten}
+
+
 def count_track_boxes(dataset_id: str, scene_token: str, manual_track_id: str) -> int:
     with read_only_session() as session:
         return len(DepthBoxFittingManualRepository(session).list_track_boxes(
@@ -401,16 +494,24 @@ def _hull_row(box: dict[str, Any]) -> dict[str, Any]:
     return {**box, "hull_xy": {"points": hull}}
 
 
-def _size_params(session, dataset_id: str, scene_token: str) -> dict[str, Any]:
-    """寸法補正の設定. 引き継ぎ元の run の値を使い、run が無ければ config の値."""
+def _run_params(session, dataset_id: str, scene_token: str, key: str) -> dict[str, Any] | None:
+    """引き継ぎ元の run（sample 数の多い順）のうち、key を持つ box_fitting_params."""
     repo = DepthBoxFittingManualRepository(session)
     sources = Counter(s["source_params_id"] for s in repo.list_samples(dataset_id, scene_token)
                       if s.get("source_params_id"))
     for params_id, _ in sources.most_common():
         run = DepthBoxFittingRepository(session).get_run(params_id)
         params = (run or {}).get("box_fitting_params") or {}
-        if params.get("size_correction"):
+        if params.get(key):
             return params
+    return None
+
+
+def _size_params(session, dataset_id: str, scene_token: str) -> dict[str, Any]:
+    """寸法補正の設定. 引き継ぎ元の run の値を使い、run が無ければ config の値."""
+    params = _run_params(session, dataset_id, scene_token, "size_correction")
+    if params is not None:
+        return params
     settings = get_settings()
     return {
         "box_sizes": {k: [float(x) for x in v] for k, v in settings.DEFAULT_BOX_SIZES.items()},
@@ -520,6 +621,158 @@ def merge_tracks(
                 other_track_id, target_track_id, len(kept), num_combined, size_source)
     return {"num_boxes": len(kept), "num_combined": num_combined, "label": label,
             "size_source": size_source}
+
+
+# ── Track Smoother の再実行（Rerun Track Smoother）──────────────────────────
+
+def _default_smoother_params() -> dict[str, Any]:
+    """引き継ぎ元の run が無い（または古い）ときの Track Smoother の設定（config の値）."""
+    s = get_settings()
+    return {
+        "enabled": True,
+        "min_frames": int(s.TRACK_SMOOTHER_MIN_FRAMES_DEFAULT),
+        "outlier_threshold": float(s.TRACK_SMOOTHER_OUTLIER_THRESHOLD_DEFAULT),
+        "num_iters": int(s.TRACK_SMOOTHER_NUM_ITERS_DEFAULT),
+        "initial_velocity_var": float(s.TRACK_SMOOTHER_INITIAL_VELOCITY_VAR),
+        "measurement_noise": {k: {a: [float(x) for x in c] for a, c in v.items()}
+                              for k, v in s.TRACK_SMOOTHER_MEASUREMENT_NOISE.items()},
+        "process_noise": {k: float(v) for k, v in s.TRACK_SMOOTHER_PROCESS_NOISE.items()},
+        "static_radius": float(s.TRACK_SMOOTHER_STATIC_RADIUS_DEFAULT),
+        "static_spread_percentile": float(s.TRACK_SMOOTHER_STATIC_SPREAD_PERCENTILE),
+        "static_max_displacement": float(s.TRACK_SMOOTHER_STATIC_MAX_DISPLACEMENT_DEFAULT),
+        "static_max_speed": float(s.TRACK_SMOOTHER_STATIC_MAX_SPEED_DEFAULT),
+        "static_link_distance": float(s.TRACK_SMOOTHER_STATIC_LINK_DISTANCE_DEFAULT),
+        "static_bottom_percentile": float(s.TRACK_SMOOTHER_STATIC_BOTTOM_PERCENTILE_DEFAULT),
+        "track_orient_diff_deg": float(s.TRACK_SMOOTHER_TRACK_ORIENT_DIFF_DEFAULT),
+        "neighbor_orient_diff_deg": float(s.TRACK_SMOOTHER_NEIGHBOR_ORIENT_DIFF_DEFAULT),
+        "search_length": float(s.STABLE_TRACK_ORIENT_SEARCH_LENGTH),
+        "search_width": float(s.STABLE_TRACK_ORIENT_SEARCH_WIDTH),
+        "max_link_gap": float(s.TRACK_SMOOTHER_MAX_LINK_GAP_DEFAULT),
+        "link_threshold_4d": float(s.TRACK_SMOOTHER_LINK_THRESHOLD_4D),
+        "link_threshold_2d": float(s.TRACK_SMOOTHER_LINK_THRESHOLD_2D),
+        "correct_moving_position": bool(s.TRACK_SMOOTHER_CORRECT_MOVING_POSITION_DEFAULT),
+        "position_gate": float(s.TRACK_SMOOTHER_POSITION_GATE),
+        "min_position_correction": float(s.TRACK_SMOOTHER_MIN_POSITION_CORRECTION_DEFAULT),
+        "min_speed_heading": float(s.TRACK_SMOOTHER_MIN_SPEED_HEADING_DEFAULT),
+        "heading_diff_deg": float(s.TRACK_SMOOTHER_HEADING_DIFF_DEFAULT),
+    }
+
+
+def rerun_track_smoother(dataset_id: str, scene_token: str) -> dict[str, Any]:
+    """manual の全ボックスに Track Smoother 以降の処理をやり直す.
+
+    推論サーバーの同期 API（/depth-boxfitting/track-smoother）で、manual のトラックを
+    box_merged_track とみなして、平滑化・静止判定・静止 / 移動トラックの結合と補正・
+    結合したトラックの寸法補正を行い、結果のボックスとトラック ID で manual を更新する。
+
+    - 手修正のボックスは観測には使うが、位置・角度・寸法を変えない
+    - 手修正のボックスを含むトラック（結合後のものを含む）は、寸法を補正で求めず、
+      最後に手修正した箱の寸法に揃える（Save BBox と同じ当て直し方）
+    - パラメータは引き継ぎ元の run のもの（run が無ければ config の値）
+
+    Returns:
+        ``{"num_boxes", "num_changed", "num_tracks_before", "num_tracks_after",
+        "num_position_corrected",
+        "num_yaw_corrected", "num_size_corrected", "num_manual_size_tracks", "diagnostics"}``
+    """
+    # 推論サーバーへの問い合わせ中はトランザクションを持たない
+    with read_only_session() as session:
+        boxes = [b for bs in DepthBoxFittingManualRepository(session).list_boxes(
+            dataset_id, scene_token, with_updated_at=True).values() for b in bs]
+        if not boxes:
+            raise ValueError("manual にボックスがありません")
+        frames = SensorRepository(session).list_frames_by_scene(scene_token, keyframe_only=True)
+        params = dict(_size_params(session, dataset_id, scene_token))
+        smoother_run = _run_params(session, dataset_id, scene_token, "track_smoother")
+        params["track_smoother"] = ((smoother_run or {}).get("track_smoother")
+                                    or _default_smoother_params())
+    poses = _reference_ego_poses(frames)
+    payload = {
+        "boxes": [{
+            "id": b["id"], "track_id": b["manual_track_id"], "label": b["label"],
+            "sample_token": b["sample_token"],
+            "center_ego": [float(v) for v in b["center_ego"]],
+            "size_wlh": [float(v) for v in b["size_wlh"]],
+            "yaw_ego": float(b.get("yaw_ego") or 0.0),
+            "sensor_origin_xy": b.get("sensor_origin_xy"),
+            "has_lidar": bool(b.get("has_lidar")),
+            "fixed": bool(b.get("manually_modified")),
+        } for b in boxes if b["sample_token"] in poses],
+        "reference_ego_poses": {t: poses[t] for t in {b["sample_token"] for b in boxes}
+                                if t in poses},
+        "box_fitting_params": params,
+    }
+    response = inference_client.rerun_track_smoother(payload)
+    results = {r["id"]: r for r in response["boxes"]}
+
+    by_id = {b["id"]: b for b in boxes}
+    updated: dict[str, dict[str, Any]] = {}
+    for box_id, r in results.items():
+        box = by_id[box_id]
+        if box.get("manually_modified"):
+            updated[box_id] = {**box, "manual_track_id": r["global_track_id"]}
+        else:
+            updated[box_id] = {**box, "manual_track_id": r["global_track_id"],
+                               "center_ego": r["center_ego"], "size_wlh": r["size_wlh"],
+                               "yaw_ego": r["yaw_ego"]}
+
+    # 手修正のボックスを含むトラックは、最後に手修正した箱の寸法に揃える
+    tracks: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for box in updated.values():
+        tracks[box["manual_track_id"]].append(box)
+    manual_size_tracks = 0
+    for track_boxes in tracks.values():
+        edited = [b for b in track_boxes if b.get("manually_modified")]
+        if not edited:
+            continue
+        manual_size_tracks += 1
+        size = list(max(edited, key=lambda b: b["updated_at"])["size_wlh"])
+        for box in track_boxes:
+            if not box.get("manually_modified"):
+                box |= _resize_like(box, size)
+
+    def changed(box: dict[str, Any]) -> bool:
+        old = by_id[box["id"]]
+        if box["manual_track_id"] != old["manual_track_id"]:
+            return True
+        moved = max(abs(float(a) - float(b)) for a, b in zip(box["center_ego"], old["center_ego"]))
+        resized = max(abs(float(a) - float(b)) for a, b in zip(box["size_wlh"], old["size_wlh"]))
+        dyaw = abs((float(box["yaw_ego"]) - float(old["yaw_ego"] or 0.0) + np.pi)
+                   % (2 * np.pi) - np.pi)
+        return moved > _MOVE_EPS or resized > _SIZE_EPS or dyaw > 1e-4
+
+    num_changed = sum(changed(b) for b in updated.values())
+    with session_scope() as session:
+        repo = DepthBoxFittingManualRepository(session)
+        for box_id, box in updated.items():
+            if box.get("manually_modified"):
+                if box["manual_track_id"] != by_id[box_id]["manual_track_id"]:
+                    repo.update_box(box_id, {"manual_track_id": box["manual_track_id"]},
+                                    touch=False)
+                continue
+            repo.update_box(box_id, {
+                "manual_track_id": box["manual_track_id"],
+                "center_ego": [round(float(v), 3) for v in box["center_ego"]],
+                "size_wlh": [round(float(v), 3) for v in box["size_wlh"]],
+                "yaw_ego": round(float(box["yaw_ego"]), 5),
+            })
+        _materialize(session, dataset_id, scene_token)
+
+    stats = {
+        "num_boxes": len(updated),
+        # 位置・角度・寸法・トラック ID のどれかが実際に変わったボックスの数
+        "num_changed": num_changed,
+        "num_tracks_before": len({b["manual_track_id"] for b in boxes}),
+        "num_tracks_after": len(tracks),
+        "num_position_corrected": sum(r["position_corrected"] for r in results.values()),
+        "num_yaw_corrected": sum(r["yaw_corrected"] for r in results.values()),
+        "num_size_corrected": sum(r["size_corrected"] for r in results.values()),
+        "num_manual_size_tracks": manual_size_tracks,
+        "diagnostics": response.get("diagnostics") or {},
+    }
+    logger.info("reran track smoother on boxfitting manual of scene %s: %s", scene_token,
+                {k: v for k, v in stats.items() if k != "diagnostics"})
+    return stats
 
 
 # ── source='manual' のアノテーション ─────────────────────────────────────────

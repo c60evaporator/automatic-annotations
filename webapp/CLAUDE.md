@@ -150,7 +150,7 @@ project-root/
             │   ├── logging.py               # ロギング設定
             │   ├── jobs.py                  # 非同期推論ジョブの管理（POST→job_id→GETポーリング、ワーカー1本）
             │   └── models.py                # モデルの遅延ロード（LRU で MAX_RESIDENT_MODELS 個まで常駐）と gpu_lock
-            ├── routers/                     # 各ステップの /jobs エンドポイント（depth_boxfitting は同期の /refilter も持つ）
+            ├── routers/                     # 各ステップの /jobs エンドポイント（depth_boxfitting は同期の /refilter・/track-smoother も持つ）
             │   ├── det2d.py
             │   ├── instance_tracking.py
             │   ├── depth_boxfitting.py
@@ -182,6 +182,7 @@ project-root/
                 ├── box_orientation_inference.py  # 向き推定モデルの実行（Box Fitting のパス 2 と向き推定ジョブで共有）
                 ├── box_orientation_correction.py # グローバルトラック単位の角度補正（dbscan_interp）
                 ├── track_smoother.py        # 動き（静止 / カルマンスムーザー）に応じた補正とトラックの結合（global_track_id）
+                ├── manual_track_smoother.py # manual のボックスへの Track Smoother の再実行（同期 API /track-smoother）
                 └── box_fitting.py, box_fitting_moa.py, box_bottom.py, box_size.py  # 3D ボックス当てはめと補正（box_size.py の本体は common/box_size.py）
 ```
 

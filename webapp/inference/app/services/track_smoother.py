@@ -17,6 +17,9 @@
 距離で決める。座標は XY だけを扱い、z は静止トラックの底面にだけ使う。
 yaw のグローバル座標への変換は ego_pose の yaw だけを足し引きする（ロール・
 ピッチは無視。トラック単位の角度補正と同じ扱い）。
+
+行に ``_fixed`` が真のもの（manual の手修正したボックス）は観測には使うが、
+位置・角度を書き換えない（manual_track_smoother.py の再実行で使う）。
 """
 from __future__ import annotations
 
@@ -256,6 +259,8 @@ class _Obs:
         self.size = [float(v) for v in row["size_wlh"]]
         self.distance = float(np.hypot(center[0] - origin[0], center[1] - origin[1]))
         self.has_lidar = has_lidar
+        # 固定（manual の手修正）。観測には使うが、位置・角度は書き換えない
+        self.fixed = bool(row.get("_fixed"))
         self.before = {"center_ego": [float(v) for v in center],
                        "yaw_ego": float(row.get("yaw_ego") or 0.0)}
 
@@ -268,6 +273,8 @@ class _Obs:
     def set_global(self, center_global: np.ndarray | None = None,
                    yaw_global: float | None = None) -> None:
         """グローバル座標の中心・yaw をこのフレームの基準 ego 座標に戻して行へ書く."""
+        if self.fixed:
+            return
         if center_global is not None:
             center = (invert_transform(self.ego_to_global) @ np.append(center_global, 1.0))[:3]
             self.row["center_ego"] = [round(float(v), 3) for v in center]
@@ -439,13 +446,14 @@ def correct_static_group(
     num_yaw = 0
     for o in observations:
         yaw_corrected = (
-            abs(wrap_angle(o.yaw_global - track_yaw)) >= track_thr
+            not o.fixed
+            and abs(wrap_angle(o.yaw_global - track_yaw)) >= track_thr
             and (neighbor_yaw is None or axial_diff(o.yaw_global, neighbor_yaw) >= neighbor_thr)
         )
         center = np.array([median_xy[0], median_xy[1], bottom + o.size[2] / 2.0])
         o.set_global(center, track_yaw if yaw_corrected else None)
         num_yaw += int(yaw_corrected)
-        o.row["_motion"] = {"position_corrected": True, "yaw_corrected": yaw_corrected}
+        o.row["_motion"] = {"position_corrected": not o.fixed, "yaw_corrected": yaw_corrected}
     return {
         "median_xy": [round(float(v), 3) for v in median_xy],
         "bottom_z": round(bottom, 3),
@@ -564,12 +572,13 @@ def correct_moving(observations: list[_Obs], label: str | None,
     # 実際に移動しているトラックでだけ速度の向きを使う
     net_speed = _net_speed(observations, sm)
     for k, o in enumerate(observations):
-        position = bool(settings["correct_moving_position"] and sm["d2"][k] > gate
+        position = bool(settings["correct_moving_position"] and not o.fixed
+                        and sm["d2"][k] > gate
                         and np.linalg.norm(sm["residuals"][k]) > min_shift)
         velocity = sm["xs"][k, 2:]
         speed = float(np.linalg.norm(velocity))
         heading = math.atan2(float(velocity[1]), float(velocity[0]))
-        yaw = bool(speed >= min_speed and net_speed >= min_speed
+        yaw = bool(not o.fixed and speed >= min_speed and net_speed >= min_speed
                    and abs(wrap_angle(o.yaw_global - heading)) >= heading_thr)
         center = None
         if position:

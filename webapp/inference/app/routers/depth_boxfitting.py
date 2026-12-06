@@ -33,6 +33,8 @@ from app.schemas.depth_boxfitting import (
     JobResponse,
     RefilterRequest,
     RefilterResponse,
+    TrackSmootherRequest,
+    TrackSmootherResponse,
 )
 from app.services.sliding_window import create_sliding_windows
 
@@ -449,6 +451,24 @@ def refilter_instances(req: RefilterRequest) -> RefilterResponse:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     return RefilterResponse(instances=results, elapsed_sec=round(elapsed, 3))
+
+
+@router.post("/track-smoother", response_model=TrackSmootherResponse)
+def rerun_track_smoother(req: TrackSmootherRequest) -> TrackSmootherResponse:
+    """manual のボックスに Track Smoother 以降の処理をやり直す（Rerun Track Smoother）.
+
+    /refilter と同じく同期で返す（モデルを使わず、1 シーンで 1 秒未満）。
+    """
+    from app.services.manual_track_smoother import rerun_track_smoother as run
+
+    started = time.perf_counter()
+    try:
+        result = run([b.model_dump() for b in req.boxes], req.reference_ego_poses,
+                     req.box_fitting_params)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("track smoother rerun failed")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return TrackSmootherResponse(**result, elapsed_sec=round(time.perf_counter() - started, 3))
 
 
 @router.get("/status")

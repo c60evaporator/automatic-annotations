@@ -1185,6 +1185,8 @@ else:
     global_track_id = box_merged_track_id
 ```
 
+manualのボックスに対するTrack Smootherの再実行（Depth Boxfittingページのmanual編集モードのRerun Track Smoother）は、同期API`POST /depth-boxfitting/track-smoother`（`webapp/inference/app/services/manual_track_smoother.py`）で上記の`correct_track_motion`と`correct_global_track_sizes`だけを行う。manualのトラックをbox_merged_trackとみなし、手修正のボックス（行の`_fixed`）は観測には使うが位置・角度を書き換えない（`track_smoother._Obs.set_global`が何もしない）。手修正のボックスを含むglobal_trackの寸法補正はwebapp側で行う
+
 #### L-shape Filter
 
 実装は`webapp/inference/app/services/lshape_filter.py`。XY座標（BEV）のみを使い、物体は各線の内側（`u · x >= t`、uは内向き法線）にあるものとして扱う

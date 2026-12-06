@@ -277,6 +277,50 @@ class RefilterResponse(BaseModel):
     elapsed_sec: float
 
 
+class TrackSmootherBox(BaseModel):
+    """Track Smoother を再実行する manual のボックス（基準 ego 座標）."""
+    id: str
+    track_id: str
+    label: str | None = None
+    sample_token: str
+    center_ego: list[float]
+    size_wlh: list[float]
+    yaw_ego: float = 0.0
+    # 当てはめ時のセンサー原点（観測ノイズの距離に使う。Add BBox の箱は無い）
+    sensor_origin_xy: list[float] | None = None
+    has_lidar: bool = False
+    # 手修正のボックス。観測には使うが、位置・角度・寸法を変えない
+    fixed: bool = False
+
+
+class TrackSmootherRequest(BaseModel):
+    """manual のボックスに対して Track Smoother 以降の処理をやり直す."""
+    boxes: list[TrackSmootherBox] = Field(min_length=1)
+    # sample_token → 基準 ego_pose（timestamp を含む）
+    reference_ego_poses: dict[str, dict[str, Any]]
+    # run の box_fitting_params（track_smoother・size_correction を使う）
+    box_fitting_params: dict[str, Any] = Field(default_factory=dict)
+
+
+class TrackSmootherBoxResult(BaseModel):
+    id: str
+    global_track_id: str
+    center_ego: list[float]
+    size_wlh: list[float]
+    yaw_ego: float
+    position_corrected: bool = False
+    yaw_corrected: bool = False
+    size_corrected: bool = False
+    # static / moving / short（track_smoother の判定）
+    kind: str | None = None
+
+
+class TrackSmootherResponse(BaseModel):
+    boxes: list[TrackSmootherBoxResult]
+    diagnostics: dict[str, Any] = Field(default_factory=dict)
+    elapsed_sec: float
+
+
 class BoxFittingPartial(BaseModel):
     """ポーリングで逐次返す部分結果.
 
