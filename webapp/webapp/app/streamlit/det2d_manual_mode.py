@@ -47,6 +47,7 @@ from app.streamlit.data_access import (
 OPT_SAMPLE = "det2d_manual_sample_idx"
 OPT_SHOW_ALL = "det2d_manual_show_all"
 OPT_CAMERA = "det2d_manual_camera"
+OPT_ADD_LABEL = "det2d_manual_add_label"
 NONCE = "det2d_manual_nonce"
 # ウィジェットキー
 W_SAMPLE = "_w_det2d_manual_sample"
@@ -404,6 +405,8 @@ def _render_single_camera(ctx: dict[str, Any], sample: dict[str, Any]) -> None:
                          help=f"{channel} の全 Sample の auto-annotated フレームを reviewed にする"):
                 _confirm_mark_all(channel, camera_auto_tokens)
         if mframe is None:
+            # 隠れている間はウィジェットキーを消す（再表示で正規キーから入れ直す）
+            st.session_state.pop(W_ADD_LABEL, None)
             st.info("このカメラ画像には manual フレームがありません（Fill From Run で取り込めます）")
             return
 
@@ -425,17 +428,21 @@ def _render_single_camera(ctx: dict[str, Any], sample: dict[str, Any]) -> None:
                 st.rerun()
             if st.button("Delete BBox", width="stretch", disabled=selected_id is None):
                 _confirm_delete_box(selected_id, box_by_id[selected_id]["label"])
-            st.session_state.setdefault(W_ADD_LABEL, labels[0])
-            add_label = st.session_state[W_ADD_LABEL]
+            _sticky_choice(W_ADD_LABEL, OPT_ADD_LABEL, labels, labels[0])
+            add_label = st.session_state[OPT_ADD_LABEL]
             if st.button("Add BBox", width="stretch"):
                 _start_edit(token, None, manual_svc.default_box(add_label, width, height),
                             allow_redraw=True)
                 st.rerun()
             st.radio("Label", labels, key=W_ADD_LABEL,
-                     help="Add BBox で挿入するボックスのラベル")
+                     help="Add BBox で挿入するボックスのラベル",
+                     on_change=_sync, args=(W_ADD_LABEL, OPT_ADD_LABEL))
             st.divider()
             _legend(boxes)
         else:
+            # 編集中は Add 用の Label が隠れるので、ウィジェットキーを消しておく。
+            # 残すと再表示時にフロントが先頭の選択肢を表示・送信してしまう
+            st.session_state.pop(W_ADD_LABEL, None)
             st.markdown("**編集中**" + ("（新規）" if not edit["box_id"] else ""))
             st.radio("Label", labels, key=edit_label_key,
                      index=labels.index(edit["box"]["label"]) if edit["box"]["label"] in labels else 0)

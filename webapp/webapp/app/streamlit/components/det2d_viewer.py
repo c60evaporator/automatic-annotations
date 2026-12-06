@@ -279,6 +279,23 @@ def _disabled_key(key_prefix: str) -> str:
     return f"{key_prefix}__disabled"
 
 
+def enabled_legend_labels(labels: Sequence[str], key_prefix: str) -> set[str]:
+    """凡例を描画しない実行で、チェックが入っているラベルを返す（外したラベルの記録から）."""
+    return set(labels) - set(st.session_state.get(_disabled_key(key_prefix), set()))
+
+
+def forget_legend_widgets(labels: Sequence[str], key_prefix: str) -> None:
+    """凡例を一時的に描画しない間、チェックボックスのウィジェットキーを消す.
+
+    チェック状態は外したラベルの記録（_disabled_key）に残るので失われない。
+    キーを残したまま再表示すると、フロントエンドは捨てた状態の代わりに
+    既定値（未チェック）で表示し、次の操作でその未チェックを送り返してしまう。
+    消しておけば、再表示した実行で初期値を入れ直してフロントエンドへ送れる。
+    """
+    for label in labels:
+        st.session_state.pop(f"{key_prefix}_{label}", None)
+
+
 def _set_all(labels: Sequence[str], key_prefix: str, value: bool) -> None:
     """凡例のチェックを一括で切り替える（on_click コールバック）.
 

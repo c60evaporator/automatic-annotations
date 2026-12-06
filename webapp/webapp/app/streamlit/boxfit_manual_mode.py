@@ -44,9 +44,12 @@ from app.streamlit.components.box3d_viewer import (
 from app.streamlit.components.cam_box_picker import MODE_SELECT as CAM_MODE_SELECT
 from app.streamlit.components.cam_box_picker import MODE_VIEW as CAM_MODE_VIEW
 from app.streamlit.components.cam_box_picker import cam_box_picker
-from app.streamlit.components.det2d_viewer import _disabled_key
 from app.streamlit.components.det2d_viewer import color_for as color_for_label
-from app.streamlit.components.det2d_viewer import render_label_legend
+from app.streamlit.components.det2d_viewer import (
+    enabled_legend_labels,
+    forget_legend_widgets,
+    render_label_legend,
+)
 from app.streamlit.components.instance_tracking_viewer import (
     COLOR_MODE_LABEL,
     TEXT_MODE_LABEL,
@@ -83,6 +86,7 @@ NEW_BOX_ID = "__new__"
 OPT_SAMPLE = "boxfit_manual_sample_idx"
 OPT_COLOR = "boxfit_manual_color"
 OPT_TEXT = "boxfit_manual_text"
+OPT_ADD_LABEL = "boxfit_manual_add_label"
 NONCE = "boxfit_manual_nonce"
 LEGEND_PREFIX = "boxfit_manual_legend"
 # ウィジェットキー
@@ -579,21 +583,27 @@ def render_manual_mode(
     with top_right:
         n_auto = sum(1 for s in manual_samples.values()
                      if s["status"] == MANUAL_STATUS_AUTO_ANNOTATED)
-        if st.button("Mark Scene Reviewed", width="stretch", disabled=in_edit or not n_auto,
-                     help="このシーンの全 Sample の auto-annotated を reviewed にする"):
-            _confirm_mark_scene(dataset_id, scene_token, n_auto)
+        # 文字が切れにくいよう、Mark Reviewed : Mark Scene Reviewed = 2 : 3
+        mark_col, scene_col = st.columns([2, 3])
         if msample["status"] in MANUAL_STATUSES_CONFIRMED:
-            if st.button("Unmark Reviewed", width="stretch",
-                         help="status を auto-annotated に戻す"):
+            if mark_col.button("Unmark Reviewed", width="stretch",
+                               help="status を auto-annotated に戻す"):
                 manual_svc.set_sample_status(sample["token"], MANUAL_STATUS_AUTO_ANNOTATED)
                 st.rerun()
         else:
-            if st.button("Mark Reviewed", type="primary", width="stretch",
-                         help="この Sample のボックスを確認済みにする"):
+            if mark_col.button("Mark Reviewed", type="primary", width="stretch",
+                               help="この Sample のボックスを確認済みにする"):
                 manual_svc.set_sample_status(sample["token"], MANUAL_STATUS_REVIEWED)
                 st.rerun()
+        if scene_col.button("Mark Scene Reviewed", width="stretch",
+                            disabled=in_edit or not n_auto,
+                            help="このシーンの全 Sample の auto-annotated を reviewed にする"):
+            _confirm_mark_scene(dataset_id, scene_token, n_auto)
         st.divider()
         if not in_edit:
+            if st.button("Delete Track", width="stretch", disabled=selected is None,
+                         help="選択中のボックスのトラックを、全 Sample から削除する"):
+                _confirm_delete_track(dataset_id, scene_token, selected)
             # 上段の高さを抑えるため、2 つずつ横に並べる
             edit_col, delete_col = st.columns(2)
             if edit_col.button("Edit BBox", width="stretch", disabled=selected is None):
@@ -601,16 +611,19 @@ def render_manual_mode(
                 st.rerun()
             if delete_col.button("Delete BBox", width="stretch", disabled=selected is None):
                 _confirm_delete_box(dataset_id, scene_token, selected)
-            st.session_state.setdefault(W_ADD_LABEL, labels[0])
+            if st.session_state.get(OPT_ADD_LABEL) not in labels:
+                st.session_state[OPT_ADD_LABEL] = labels[0]
+            S.init_sticky(W_ADD_LABEL, OPT_ADD_LABEL, labels[0])
             add_col, label_col = st.columns(2, vertical_alignment="center")
             if add_col.button("Add BBox", width="stretch",
                               help="右の Label のボックスを新しいトラックとして自車前方に挿入する"):
                 _start_edit(sample["token"], None,
-                            manual_svc.default_box(st.session_state[W_ADD_LABEL], boxes))
+                            manual_svc.default_box(st.session_state[OPT_ADD_LABEL], boxes))
                 st.rerun()
             # ボタンと高さを揃えるため、ラベル名は出さない（Add BBox で挿入するラベル）
             label_col.selectbox("Label", labels, key=W_ADD_LABEL,
-                                label_visibility="collapsed")
+                                label_visibility="collapsed",
+                                on_change=S.sync_sticky, args=(W_ADD_LABEL, OPT_ADD_LABEL))
         else:
             st.markdown("**編集中**" + ("（新規トラック）" if not edit["box_id"]
                                        else f"（track `{edit['manual_track_id']}`）"))
@@ -625,13 +638,9 @@ def render_manual_mode(
             st.selectbox("Label", options, key=_edit_key(edit["nonce"], "label"),
                          help="Save BBox で、同じトラックの全 Sample のラベルも変更する")
 
-    # ── 右下段: ボックス単位の操作と表示オプション（編集中は出さない）──
+    # ── 右下段: 表示オプション（編集中は出さない）──
     if not in_edit:
         with bottom_right:
-            if st.button("Delete Track", width="stretch", disabled=selected is None,
-                         help="選択中のボックスのトラックを、全 Sample から削除する"):
-                _confirm_delete_track(dataset_id, scene_token, selected)
-            st.divider()
             S.init_sticky(W_COLOR, OPT_COLOR, COLOR_MODE_LABEL)
             st.radio("Instance Color", COLOR_MODES, key=W_COLOR, horizontal=True,
                      on_change=S.sync_sticky, args=(W_COLOR, OPT_COLOR))
@@ -644,8 +653,15 @@ def render_manual_mode(
             enabled_labels = render_label_legend(
                 labels, counts=counts, key_prefix=LEGEND_PREFIX)
     else:
-        # 凡例は描かないので、チェックを外したラベルの記録から有効なラベルを決める
-        enabled_labels = set(labels) - set(st.session_state.get(_disabled_key(LEGEND_PREFIX), set()))
+        # 編集中に描かないウィジェットは、キーを消しておく（値は正規キーに残る）。
+        # キーを残したまま再表示すると、フロントエンドは捨てた状態の代わりに既定値
+        # （凡例は未チェック、ラジオ・プルダウンは先頭）で表示し、次の操作でその値を
+        # 送り返す（凡例が全て外れてボックスが消える）。消しておけば再表示の実行で
+        # 正規キーから初期値を入れ直し、フロントエンドへ送れる
+        for key in (W_COLOR, W_TEXT, W_ADD_LABEL):
+            st.session_state.pop(key, None)
+        forget_legend_widgets(labels, LEGEND_PREFIX)
+        enabled_labels = enabled_legend_labels(labels, LEGEND_PREFIX)
     color_mode = S.sticky_value(OPT_COLOR, COLOR_MODE_LABEL)
     text_mode = S.sticky_value(OPT_TEXT, TEXT_MODE_GLOBAL)
 

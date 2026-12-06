@@ -524,9 +524,11 @@ manual編集モードは、以下のようなUIとする
     - right_view_col
         - 3段に分けて以下のように表示
             - 上段: 以下のボタンを設置
-                - Mark Scene Reviewedボタン: クリックするとOK/Cancelの確認ダイアログを表示し、OKを押すとシーン内の全Sampleの`box_fitting_manual_samples`レコードのうち、statusが"auto-annotated"のものを"reviewed"にする（"approved"のレコードは変更しない）。対象が0件のとき、およびバウンディングボックス編集モード中は無効化する
+                - Mark Reviewedボタン（左）とMark Scene Reviewedボタン（右）は同じ行に幅2:3で並べる
                 - Mark Reviewedボタン: クリックすると、`box_fitting_manual_samples`テーブルの選択中のSampleのレコードのstatusを"reviewed"にする。statusが"reviewed"のときは「Unmark Reviewed」ボタンに切り替わり、クリックするとstatusを"auto-annotated"に戻す。"reviewed"のSampleでボックスを編集・追加・削除してもstatusは"reviewed"のまま変えない（Select Sampleスライダの上に、選択中のSampleのstatusを表示する）
+                - Mark Scene Reviewedボタン: クリックするとOK/Cancelの確認ダイアログを表示し、OKを押すとシーン内の全Sampleの`box_fitting_manual_samples`レコードのうち、statusが"auto-annotated"のものを"reviewed"にする（"approved"のレコードは変更しない）。対象が0件のとき、およびバウンディングボックス編集モード中は無効化する
                 - バウンディングボックス編集モードでないとき、以下を表示
+                    - Delete Trackボタン: バウンディングボックス選択時のみ有効化される。クリックするとDelete/Cancelの警告ダイアログ（削除するボックス数を表示）を表示し、Deleteを押すと選択中のボックスのトラックの全Sampleのボックスをまとめて DB からDeleteする
                     - Edit BBoxボタン
                         - バウンディングボックス選択時のみ有効化される。クリックすると選択中のバウンディングボックス編集モードに入る
                     - Delete BBoxボタン: バウンディングボックス選択時のみ有効化される。クリックするとDelete/Cancelの警告ダイアログを表示し、Deleteを押すと選択中のバウンディングボックス（選択中のSampleの1つ）をDBからDeleteする
@@ -566,7 +568,6 @@ manual編集モードは、以下のようなUIとする
                             - ラベルごとに指定した`settings.BOX_WIDTH_CORRECTIONS`辞書に基づき、全フレームを考慮した幅補正を実施
                             - ラベルごとに指定した`settings.BOX_LENGTH_CORRECTIONS`辞書に基づき、全フレームを考慮した長さ補正を実施
                 - Cancel Mergeボタン: 普段は無効化されているが、Select for Mergeフラグが立って他のボックスが選択されている間は有効化される。押すとSelect for Mergeフラグがキャンセルされる
-                - Delete Trackボタン: バウンディングボックス選択時のみ有効化される。クリックするとDelete/Cancelの警告ダイアログ（削除するボックス数を表示）を表示し、Deleteを押すと選択中のボックスのトラックの全Sampleのボックスをまとめて DB からDeleteする
                 - Instance Colorラジオボタン
                     - Label
                     - Global Track
