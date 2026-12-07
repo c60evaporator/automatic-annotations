@@ -699,17 +699,16 @@ def _size_params(session, dataset_id: str, scene_token: str) -> dict[str, Any]:
     }
 
 
-def _box_instances(
-    session, dataset_id: str, scene_token: str, boxes: list[dict[str, Any]],
-    source_of: dict[str, str | None],
-) -> dict[str, list[tuple[str, int]]]:
-    """箱ごとの、それを作った引き継ぎ元の run のインスタンス（カメラ, Instance Tracking の track_id）.
+def _box_source_fits(
+    session, scene_token: str, boxes: list[dict[str, Any]], source_of: dict[str, str | None],
+) -> dict[str, list[tuple[str, dict[str, Any]]]]:
+    """箱ごとの、それを作った引き継ぎ元の run の行（カメラ, box_fittings の行）.
 
     run の行のうち、``member_key`` が箱の ``source_member_keys`` に入るもの（点群を捨てた
     メンバーも含む）。鍵を持たない箱（Add BBox / Add to Prev / Add to Next で足したもの）と、
     引き継ぎ元の run が無い sample の箱は空。
     """
-    out: dict[str, list[tuple[str, int]]] = {b["id"]: [] for b in boxes}
+    out: dict[str, list[tuple[str, dict[str, Any]]]] = {b["id"]: [] for b in boxes}
     by_run: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for b in boxes:
         run_id = source_of.get(b["sample_token"])
@@ -733,8 +732,72 @@ def _box_instances(
             for fit in fits:
                 box_id = wanted.get((frame["sample_token"], member_key(fit, frame["channel"])))
                 if box_id is not None:
-                    out[box_id].append((frame["channel"], int(fit["track_id"])))
-    return {k: sorted(set(v)) for k, v in out.items()}
+                    out[box_id].append((frame["channel"], fit))
+    return out
+
+
+def _box_instances(
+    session, dataset_id: str, scene_token: str, boxes: list[dict[str, Any]],
+    source_of: dict[str, str | None],
+) -> dict[str, list[tuple[str, int]]]:
+    """箱ごとの、それを作った引き継ぎ元の run のインスタンス（カメラ, Instance Tracking の track_id）."""
+    fits = _box_source_fits(session, scene_token, boxes, source_of)
+    return {box_id: sorted({(channel, int(fit["track_id"])) for channel, fit in rows})
+            for box_id, rows in fits.items()}
+
+
+def box_source_instances(dataset_id: str, scene_token: str, box: dict[str, Any]) -> list[tuple[str, int]]:
+    """箱を作った引き継ぎ元の run のインスタンス（カメラ, Instance Tracking の track_id）.
+
+    鍵を持たない箱（Add BBox / Add to Prev / Add to Next で足したもの）は空。
+    """
+    if not box.get("source_member_keys"):
+        return []
+    with read_only_session() as session:
+        source_of = {s["sample_token"]: s["source_params_id"]
+                     for s in DepthBoxFittingManualRepository(session).list_samples(
+                         dataset_id, scene_token)
+                     if s["sample_token"] == box["sample_token"]}
+        return _box_instances(session, dataset_id, scene_token, [box], source_of)[box["id"]]
+
+
+def track_motion_warning(dataset_id: str, scene_token: str, manual_track_id: str) -> dict[str, Any] | None:
+    """Save to All Frames の前に、最後の Track Smoother がトラックを移動と判定していたかを調べる.
+
+    箱ごとの判定は、manual で Rerun Track Smoother していればその記録（``track_smoother_record``）、
+    していなければ引き継ぎ元の run の Track Smoother の記録（``fit_metrics["motion_correction"]``）。
+    記録の無い箱と「短い」判定の箱は数えない。1 箱でも「移動」なら警告する。
+
+    Returns:
+        警告が無ければ None。あれば ``{"num_moving", "num_boxes", "max_speed"（m/s か None）,
+        "rerun"（manual の Rerun の判定か）, "stale"（判定より後に編集があったか）}``
+    """
+    with read_only_session() as session:
+        repo = DepthBoxFittingManualRepository(session)
+        boxes = repo.list_track_boxes(dataset_id, scene_token, manual_track_id)
+        state = repo.get_scene_state(dataset_id, scene_token) or {}
+        ran_at, edited_at = state.get("track_smoother_ran_at"), state.get("edited_at")
+        if ran_at:
+            records = {b["id"]: [(b.get("track_smoother_record") or {}).get("motion_correction")]
+                       for b in boxes}
+        else:
+            source_of = {s["sample_token"]: s["source_params_id"]
+                         for s in repo.list_samples(dataset_id, scene_token)}
+            fits = _box_source_fits(session, scene_token, boxes, source_of)
+            records = {box_id: [(fit.get("fit_metrics") or {}).get("motion_correction")
+                                for _, fit in rows] for box_id, rows in fits.items()}
+    num_moving, speeds = 0, []
+    for rows in records.values():
+        moving = [r for r in rows if r and r.get("kind") == "moving"]
+        if moving:
+            num_moving += 1
+            speeds += [float(r["speed"]) for r in moving if r.get("speed") is not None]
+    if not num_moving:
+        return None
+    stale = (bool(edited_at and edited_at > ran_at) if ran_at
+             else any(b.get("manually_modified") for b in boxes))
+    return {"num_moving": num_moving, "num_boxes": len(boxes),
+            "max_speed": max(speeds) if speeds else None, "rerun": bool(ran_at), "stale": stale}
 
 
 def merge_warnings(

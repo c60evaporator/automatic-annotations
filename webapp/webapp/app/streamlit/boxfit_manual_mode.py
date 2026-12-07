@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import io
 import math
+from collections import defaultdict
 from typing import Any
 
 import numpy as np
@@ -340,8 +341,18 @@ def _confirm_save_all_frames(dataset_id: str, scene_token: str, edit: dict[str, 
     st.write("このトラックを静止とみなし、編集したボックスのサイズ・位置・角度を全フレームに"
              f"適用します（トラック {track_id}、{counts['num_boxes']} フレーム）。"
              f"手修正済みの {counts['num_manual']} 個も上書きされます。")
+    motion = manual_svc.track_motion_warning(dataset_id, scene_token, track_id)
+    if motion is not None:
+        source = "manual の Rerun Track Smoother" if motion["rerun"] else "引き継ぎ元の run の Track Smoother"
+        speed = (f"、平滑化後の速度は最大 {motion['max_speed']:.1f} m/s"
+                 if motion["max_speed"] is not None else "")
+        stale = "（判定より後に編集があります）" if motion["stale"] else ""
+        st.warning(f"最後の Track Smoother（{source}）は、このトラックを移動と判定しています"
+                   f"（移動判定 {motion['num_moving']} / 全 {motion['num_boxes']} フレーム{speed}）"
+                   f"{stale}。動いている物体なら、全フレームが同じ位置に固定されます。")
     ok_col, cancel_col = st.columns(2)
-    if ok_col.button("Apply", type="primary", width="stretch"):
+    if ok_col.button("Apply anyway" if motion is not None else "Apply", type="primary",
+                     width="stretch"):
         try:
             result = manual_svc.save_to_all_frames(
                 dataset_id, scene_token, edit["sample_token"], edit["box_id"],
@@ -722,7 +733,7 @@ def _render_review_buttons(
         _confirm_mark_scene(dataset_id, scene_token, n_auto)
 
 
-def _render_selected_info(box: dict[str, Any] | None) -> None:
+def _render_selected_info(dataset_id: str, scene_token: str, box: dict[str, Any] | None) -> None:
     """左上段（編集していないとき）: 選択中のボックスの値."""
     if box is None:
         st.caption("カメラ画像か BEV のボックスをクリックすると選択できます")
@@ -737,6 +748,13 @@ def _render_selected_info(box: dict[str, Any] | None) -> None:
         f"bottom {cz - height / 2:.2f} / height {height:.2f} m  ·  "
         f"{box.get('num_points') or 0} pts"
     )
+    instances = manual_svc.box_source_instances(dataset_id, scene_token, box)
+    by_camera: dict[str, list[int]] = defaultdict(list)
+    for channel, track_id in instances:
+        by_camera[channel].append(track_id)
+    st.caption("由来カメラ: " + ("、".join(
+        f"{channel}（track {', '.join(map(str, tids))}）" for channel, tids in by_camera.items())
+        if by_camera else "なし（インスタンスマスク由来でないボックス）"))
 
 
 # ── 入口 ──────────────────────────────────────────────────────────────────────
@@ -831,7 +849,7 @@ def render_manual_mode(
             _render_edit_inputs(edit)
         else:
             _render_review_buttons(dataset_id, scene_token, sample, msample, manual_samples)
-            _render_selected_info(selected)
+            _render_selected_info(dataset_id, scene_token, selected)
 
     # ── 右上段: ボックスの操作 ──
     with top_right:

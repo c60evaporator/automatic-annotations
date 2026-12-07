@@ -539,6 +539,9 @@ manual編集モードは、以下のようなUIとする
                     - Mark Reviewedボタン（左）とMark Scene Reviewedボタン（右）は同じ行に幅2:3で並べる
                     - Mark Reviewedボタン: クリックすると、`box_fitting_manual_samples`テーブルの選択中のSampleのレコードのstatusを"reviewed"にする。statusが"reviewed"のときは「Unmark Reviewed」ボタンに切り替わり、クリックするとstatusを"auto-annotated"に戻す。"reviewed"のSampleでボックスを編集・追加・削除してもstatusは"reviewed"のまま変えない（Select Sampleスライダの上に、選択中のSampleのstatusを表示する）
                     - Mark Scene Reviewedボタン: クリックするとOK/Cancelの確認ダイアログを表示し、OKを押すとシーン内の全Sampleの`box_fitting_manual_samples`レコードのうち、statusが"auto-annotated"のものを"reviewed"にする（"approved"のレコードは変更しない）。対象が0件のとき、およびバウンディングボックス編集モード中は無効化する
+                - バウンディングボックス編集モードでないとき、Reviewedボタン群の下に選択中のボックスの情報を表示する（未選択なら選択方法の案内）
+                    - ラベル・manual_track_id・手修正フラグ、位置・寸法・yaw・底面・高さ・点数
+                    - 由来カメラ: ボックスを作ったインスタンスのカメラとInstance Trackingのtrack_id（`manual_svc.box_source_instances`。`source_member_keys`を引き継ぎ元runの`box_fittings`と突き合わせる）。鍵を持たないボックス（Add BBox / Add to Prev / Add to Next）は「なし」と表示
                 - バウンディングボックス編集モードのとき、以下のボックス編集用ウィジェットを表示
                     - xy変更用number_input
                     - lw変更用number_input
@@ -591,7 +594,11 @@ manual編集モードは、以下のようなUIとする
                         - 回転、移動は他のフレームのボックスには適用しない
                     - Save BBoxボタン（左）とSave to All Framesボタン（右）は同じ行に並べる
                     - Save to All Framesボタン: クリックすると、「このトラックを静止とみなし、編集したボックスのサイズ・位置・角度を全フレームに適用します（トラック⚪︎、⚪︎フレーム）。手修正済みの⚪︎個も上書きされます」という警告ダイアログ（Apply / Cancel）を表示し、「Apply」を押すと編集中ボックスのサイズ・位置・角度をトラック内の全フレームに適用する
-                        - 
+                        - 対象トラックが最後に実行したTrack Smootherで動トラック判定されていた場合、警告ダイアログ（Apply anyway / Cancel）を表示する。この場合Apply anywayを押した場合のみ以降の結合処理にすすむ
+                            - ダイアログは増やさず、上記の確認ダイアログに警告文を足してApplyボタンをApply anywayにする（判定は`manual_svc.track_motion_warning`）
+                            - 箱ごとの判定は、manualでRerun Track Smootherを実行済みならその記録（`track_smoother_record`）、未実行なら`source_member_keys`で引いた引き継ぎ元runの記録（`fit_metrics["motion_correction"]`の`kind`）
+                            - 1箱でも「移動」なら警告し、「移動判定 N / 全 M フレーム」と平滑化後の速度の最大値を添える。記録の無い箱（Add BBox / Add to Prev / Add to Nextなど）と「短い」判定の箱は数えず、どの箱にも移動の記録が無ければ警告しない
+                            - 判定より後に編集があれば（Rerun後の編集、またはRerun未実行でトラックに手修正済みの箱がある）、「判定より後に編集があります」と添える（判定はそのまま使う）
                         - 適用するのはトラックにボックスがあるSampleのみ（ボックスの無いSampleには作らない）。手修正済みのボックスも上書きする
                         - 位置・角度はグローバル座標で同じになるよう、各Sampleの基準ego座標へ移して書き込む（sampleごとの基準ego姿勢で変換）。寸法とラベル（Labelプルダウンの値）はそのまま適用する
                         - 適用した全ボックスに手修正フラグを立てる（Rerun Track Smootherで補正されない）。編集中のボックスを最後に更新し、「最後に手修正したボックス」とする
