@@ -699,6 +699,128 @@ def _size_params(session, dataset_id: str, scene_token: str) -> dict[str, Any]:
     }
 
 
+def _box_instances(
+    session, dataset_id: str, scene_token: str, boxes: list[dict[str, Any]],
+    source_of: dict[str, str | None],
+) -> dict[str, list[tuple[str, int]]]:
+    """箱ごとの、それを作った引き継ぎ元の run のインスタンス（カメラ, Instance Tracking の track_id）.
+
+    run の行のうち、``member_key`` が箱の ``source_member_keys`` に入るもの（点群を捨てた
+    メンバーも含む）。鍵を持たない箱（Add BBox / Add to Prev / Add to Next で足したもの）と、
+    引き継ぎ元の run が無い sample の箱は空。
+    """
+    out: dict[str, list[tuple[str, int]]] = {b["id"]: [] for b in boxes}
+    by_run: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for b in boxes:
+        run_id = source_of.get(b["sample_token"])
+        if run_id and b.get("source_member_keys"):
+            by_run[run_id].append(b)
+    if not by_run:
+        return out
+    frames = SensorRepository(session).list_frames_by_scene(scene_token, keyframe_only=True)
+    frame_of = {f["token"]: f for f in frames}
+    depth_repo = DepthBoxFittingRepository(session)
+    for run_id, run_boxes in by_run.items():
+        wanted = {(b["sample_token"], k): b["id"] for b in run_boxes
+                  for k in b["source_member_keys"]}
+        tokens = sorted({f["token"] for f in frames
+                         if f["sample_token"] in {b["sample_token"] for b in run_boxes}})
+        for sd_token, fits in depth_repo.list_box_fittings_by_run(
+                run_id, sample_data_tokens=tokens).items():
+            frame = frame_of.get(sd_token)
+            if frame is None:
+                continue
+            for fit in fits:
+                box_id = wanted.get((frame["sample_token"], member_key(fit, frame["channel"])))
+                if box_id is not None:
+                    out[box_id].append((frame["channel"], int(fit["track_id"])))
+    return {k: sorted(set(v)) for k, v in out.items()}
+
+
+def merge_warnings(
+    dataset_id: str, scene_token: str, target_track_id: str, other_track_id: str,
+) -> dict[str, Any]:
+    """Merge with Selected の前に、別物体を結合しようとしていないかを調べる.
+
+    - instance_conflicts: 両方のトラックに箱がある sample で、同じカメラにそれぞれの箱を作った
+      インスタンス（Instance Tracking の別のマスク）がある組
+    - labels: ラベルが違えば (target のラベル, other のラベル)
+    - distance: 位置が離れすぎていれば、その箱の組（同じ sample に両方あれば、そのうち最も
+      離れた組を上限 MANUAL_MERGE_WARN_DISTANCE_M と比べる。無ければ時刻の最も近い組を、
+      上限 MANUAL_MERGE_WARN_DISTANCE_M + MANUAL_MERGE_WARN_SPEED_MPS × 時刻差と比べる。
+      距離はグローバル座標の XY）
+
+    Returns:
+        ``{"instance_conflicts": [{"sample_idx", "sample_token", "channel", "target", "other"}],
+        "labels": tuple | None, "distance": dict | None}``（target / other はその
+        カメラの Instance Tracking の track_id のリスト）
+    """
+    settings = get_settings()
+    with read_only_session() as session:
+        repo = DepthBoxFittingManualRepository(session)
+        target = repo.list_track_boxes(dataset_id, scene_token, target_track_id)
+        other = repo.list_track_boxes(dataset_id, scene_token, other_track_id)
+        if not target or not other:
+            raise ValueError("結合するトラックが見つかりません（削除された可能性があります）")
+        source_of = {s["sample_token"]: s["source_params_id"]
+                     for s in repo.list_samples(dataset_id, scene_token)}
+        samples = SceneRepository(session).list_samples(scene_token)
+        frames = SensorRepository(session).list_frames_by_scene(scene_token, keyframe_only=True)
+        instances = _box_instances(session, dataset_id, scene_token, target + other, source_of)
+    idx_of = {s["token"]: i for i, s in enumerate(samples)}
+    time_of = {s["token"]: float(s["timestamp"]) * 1e-6 for s in samples}
+    poses = _reference_ego_poses(frames)
+
+    # 1) 同じ sample・同じカメラに、それぞれの箱を作った別のインスタンスがある
+    conflicts = []
+    other_by_sample = defaultdict(list)
+    for b in other:
+        other_by_sample[b["sample_token"]].append(b)
+    for a in target:
+        for b in other_by_sample.get(a["sample_token"], []):
+            cams_a, cams_b = defaultdict(list), defaultdict(list)
+            for cam, tid in instances[a["id"]]:
+                cams_a[cam].append(tid)
+            for cam, tid in instances[b["id"]]:
+                cams_b[cam].append(tid)
+            for cam in sorted(set(cams_a) & set(cams_b)):
+                conflicts.append({"sample_idx": idx_of.get(a["sample_token"]),
+                                  "sample_token": a["sample_token"], "channel": cam,
+                                  "target": cams_a[cam], "other": cams_b[cam]})
+    conflicts.sort(key=lambda c: (c["sample_idx"] is None, c["sample_idx"], c["channel"]))
+
+    # 2) ラベル（トラック内で揃っている。念のため多数派）
+    def label_of(boxes: list[dict[str, Any]]) -> str:
+        return Counter(b["label"] for b in boxes).most_common(1)[0][0]
+    labels = (label_of(target), label_of(other))
+
+    # 3) 位置: 全ての箱を 1 つの sample の基準 ego 座標へ移して XY の距離を測る（グローバルと同じ距離）
+    ref_pose = poses.get(target[0]["sample_token"])
+    distance = None
+    if ref_pose is not None and all(b["sample_token"] in poses and b["sample_token"] in time_of
+                                    for b in target + other):
+        def xy(box: dict[str, Any]) -> np.ndarray:
+            center, _ = _move_box_between_egos(box_geometry(box), poses[box["sample_token"]],
+                                               ref_pose)
+            return np.asarray(center[:2])
+        pairs = [(abs(time_of[a["sample_token"]] - time_of[b["sample_token"]]),
+                  float(np.linalg.norm(xy(a) - xy(b))), a, b)
+                 for a in target for b in other]
+        same = [p for p in pairs if p[2]["sample_token"] == p[3]["sample_token"]]
+        dt, dist, a, b = (max(same, key=lambda p: p[1]) if same
+                          else min(pairs, key=lambda p: (p[0], p[1])))
+        limit = (settings.MANUAL_MERGE_WARN_DISTANCE_M
+                 + settings.MANUAL_MERGE_WARN_SPEED_MPS * dt)
+        if dist > limit:
+            distance = {"distance": round(dist, 2), "limit": round(limit, 2),
+                        "dt": round(dt, 2), "same_sample": bool(same),
+                        "target_sample_idx": idx_of.get(a["sample_token"]),
+                        "other_sample_idx": idx_of.get(b["sample_token"])}
+    return {"instance_conflicts": conflicts,
+            "labels": labels if labels[0] != labels[1] else None,
+            "distance": distance}
+
+
 def merge_tracks(
     dataset_id: str, scene_token: str, target_track_id: str, other_track_id: str,
 ) -> dict[str, Any]:

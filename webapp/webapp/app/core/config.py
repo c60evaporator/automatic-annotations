@@ -269,6 +269,11 @@ class Settings(BaseSettings):
     MANUAL_BOX3D_ADD_BOTTOM_Z: float = 0.0
     # Depth Boxfitting の manual 編集の BEV の高さ [px]（ボックス編集中も共通）
     MANUAL_BEV_HEIGHT_PX: int = 360
+    # Merge with Selected で「位置が離れている」と警告する距離の上限 [m]（グローバル座標の XY）。
+    # 同じ Sample に両方の箱があればその距離を、無ければ時刻の最も近い箱の組の距離を
+    # MANUAL_MERGE_WARN_DISTANCE_M + MANUAL_MERGE_WARN_SPEED_MPS × 時刻差 [s] と比べる
+    MANUAL_MERGE_WARN_DISTANCE_M: float = 5.0
+    MANUAL_MERGE_WARN_SPEED_MPS: float = 15.0
     # Show All Cameras の 3 列 2 段の並び（上段 FRONT、下段 BACK）
     MANUAL_CAM_GRID_ORDER: list[list[str]] = [
         ["CAM_FRONT_LEFT", "CAM_FRONT", "CAM_FRONT_RIGHT"],

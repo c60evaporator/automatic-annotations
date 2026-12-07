@@ -391,6 +391,58 @@ def _merge_flag(dataset_id: str, scene_token: str) -> dict[str, Any] | None:
 def _merge_with_selected(
     dataset_id: str, scene_token: str, flag: dict[str, Any], selected: dict[str, Any],
 ) -> None:
+    """Merge with Selected: 別物体の疑いがあれば警告ダイアログを出し、無ければそのまま結合する."""
+    try:
+        warnings = manual_svc.merge_warnings(
+            dataset_id, scene_token, flag["manual_track_id"], selected["manual_track_id"])
+    except ValueError as e:
+        st.error(str(e))
+        return
+    if (warnings["instance_conflicts"] or warnings["labels"] or warnings["distance"]):
+        _confirm_merge(dataset_id, scene_token, flag, selected, warnings)
+    else:
+        _apply_merge(dataset_id, scene_token, flag, selected)
+
+
+@st.dialog("Merge with Selected", width="large")
+def _confirm_merge(
+    dataset_id: str, scene_token: str, flag: dict[str, Any], selected: dict[str, Any],
+    warnings: dict[str, Any],
+) -> None:
+    st.write(f"track `{flag['manual_track_id']}`（{flag['label']}）に track "
+             f"`{selected['manual_track_id']}`（{selected['label']}）を結合しようとしています。"
+             "別の物体の可能性があります。")
+    conflicts = warnings["instance_conflicts"]
+    if conflicts:
+        n_samples = len({c["sample_token"] for c in conflicts})
+        st.warning(f"同じ Sample・同じカメラに、それぞれのトラックのインスタンスマスクがあります"
+                   f"（{n_samples} Sample・{len(conflicts)} 件）")
+        st.dataframe(
+            [{"Sample": c["sample_idx"], "Camera": c["channel"],
+              f"track {flag['manual_track_id']}": ", ".join(map(str, c["target"])),
+              f"track {selected['manual_track_id']}": ", ".join(map(str, c["other"]))}
+             for c in conflicts],
+            hide_index=True, width="stretch", height=min(35 * (len(conflicts) + 1) + 3, 250))
+        st.caption("トラック列の値は Instance Tracking の track_id")
+    if warnings["labels"]:
+        a, b = warnings["labels"]
+        st.warning(f"ラベルが違います（{a} / {b}）。結合後は点数の多い方のラベルに揃えます")
+    d = warnings["distance"]
+    if d:
+        where = (f"同じ Sample {d['target_sample_idx']}" if d["same_sample"]
+                 else f"Sample {d['target_sample_idx']} と {d['other_sample_idx']}"
+                      f"（{d['dt']:.1f} 秒差）")
+        st.warning(f"位置が離れています: {where} で {d['distance']:.1f} m（上限 {d['limit']:.1f} m）")
+    ok_col, cancel_col = st.columns(2)
+    if ok_col.button("Apply anyway", type="primary", width="stretch"):
+        _apply_merge(dataset_id, scene_token, flag, selected)
+    if cancel_col.button("Cancel", width="stretch"):
+        st.rerun()
+
+
+def _apply_merge(
+    dataset_id: str, scene_token: str, flag: dict[str, Any], selected: dict[str, Any],
+) -> None:
     """選択中のボックスのトラックを、Select for Merge のトラックへ結合する."""
     try:
         result = manual_svc.merge_tracks(

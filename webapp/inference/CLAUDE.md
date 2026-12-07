@@ -102,7 +102,9 @@ UI（Detection2Dページの画面上部の「Inference Parameters」エクス�
 |`settings.MANUAL_BOX_SIZE_RATIO`|float|manual編集のAdd BBoxで挿入するボックスの大きさ [px/m]。`settings.DEFAULT_BOX_SIZES`の高さ、および長さと幅の平均にこの値を掛ける|40.0|1600×900画像で中距離の物体程度の大きさになるよう設定|
 |`settings.MANUAL_BOX_FALLBACK_SIZE`|tuple[float, float, float]|`settings.DEFAULT_BOX_SIZES`に無いラベルでAdd BBoxするときの (length, width, height) [m]|(1.0, 1.0, 1.0)|-|
 |`settings.MANUAL_CAM_GRID_ORDER`|list[list[str]]|manual編集モードのShow All Camerasでの3列2段のカメラの並び|上段FRONT_LEFT/FRONT/FRONT_RIGHT、下段BACK_LEFT/BACK/BACK_RIGHT|nuScenesの一般的な並び|
-|`settings.MANUAL_BEV_HEIGHT_PX`|int|Depth Boxfittingのmanual編集モードの中段のBEV表示の高さ [px]（ボックス編集モードでも共通）|420|左右のCAM_BACK / CAM_FRONTと釣り合う程度|
+|`settings.MANUAL_BEV_HEIGHT_PX`|int|Depth Boxfittingのmanual編集モードの中段のBEV表示の高さ [px]（ボックス編集モードでも共通）|360|左右のCAM_BACK / CAM_FRONTと釣り合う程度|
+|`settings.MANUAL_MERGE_WARN_DISTANCE_M`|float|Depth Boxfittingのmanual編集のMerge with Selectedで、位置の警告を出す距離 [m]（同じSampleのボックス間のXY距離）|5.0|同一物体の箱どうしなら数m以内に収まる|
+|`settings.MANUAL_MERGE_WARN_SPEED_MPS`|float|同じSampleを持たないトラックどうしの結合で、時刻差1秒あたりに許す移動距離 [m/s]（距離の閾値に加算）|15.0|一般道の車両の速度程度|
 |`settings.DET2D_STUB_DELAY_SEC`|float \| None|スタブ（`USE_STUB_MODELS=true`）使用時の1推論あたりの待ち時間。本実装では使用しない|0.05|-|
 |`settings.CAM_DISPLAY_ORDER`|list[str]|表示のみ使用。カメラ画像の表示順（2列グリッドの先頭2つが1行目）。ここに無いchannelは末尾にchannel名順で並ぶ|`["CAM_FRONT", "CAM_FRONT_LEFT", "CAM_FRONT_RIGHT", "CAM_BACK_LEFT", "CAM_BACK_RIGHT", "CAM_BACK"]`|確認頻度の高いCAM_FRONTを先頭にする|
 
