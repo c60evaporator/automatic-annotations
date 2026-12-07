@@ -9,8 +9,14 @@
 //   selected_id / merge_id / edit_id : 強調表示するボックス
 //
 // Python へ返す値: trigger select … クリックしたボックスの id（何もない場所は ""）
+//
+// 表示操作（Python には返さず、再実行や Sample 移動をまたいで保つ）:
+//   ホイールでカーソル位置を中心に拡縮（等倍〜MAX_ZOOM 倍）、ドラッグでパン、ダブルクリックで等倍に戻す。
+//   線の太さと文字の大きさは拡大しても画面上で変えない
 
 const CLICK_SLOP_PX = 4;
+const MAX_ZOOM = 8;
+const WHEEL_ZOOM_RATE = 0.0015;
 
 export default function (component) {
   const { data, parentElement, setTriggerValue } = component;
@@ -22,7 +28,7 @@ export default function (component) {
     root.innerHTML = `<canvas class="cbp-canvas"></canvas><div class="cbp-caption"></div>`;
     parentElement.appendChild(root);
   }
-  const S = root.__cbp || (root.__cbp = { img: null, imgKey: null, bound: false, down: null });
+  const S = root.__cbp || (root.__cbp = { img: null, imgKey: null, bound: false, down: null, view: { z: 1, fx: 0, fy: 0 } });
   S.data = data;
   S.setTriggerValue = setTriggerValue;
   const canvas = root.querySelector(".cbp-canvas");
@@ -80,11 +86,30 @@ function cssSize(S, root) {
   return [w, Math.round(w * S.data.height / S.data.width)];
 }
 
-function pointerToImage(S, canvas, root, e) {
+// 表示の変換: 画面座標 = 画像座標 × scale + (ox, oy)。オフセットは表示幅・高さに対する比で持つ
+// （列幅が変わっても同じ範囲を写すため）
+function viewTransform(S, root) {
+  const [w, h] = cssSize(S, root);
+  const v = S.view;
+  return { w, h, scale: (w / S.data.width) * v.z, ox: v.fx * w, oy: v.fy * h };
+}
+
+// 画像の外が見えないように、オフセットを [表示 − 拡大後の大きさ, 0] に収める
+function clampView(v) {
+  v.z = Math.min(MAX_ZOOM, Math.max(1, v.z));
+  v.fx = Math.min(0, Math.max(1 - v.z, v.fx));
+  v.fy = Math.min(0, Math.max(1 - v.z, v.fy));
+}
+
+function pointerToCanvas(canvas, e) {
   const r = canvas.getBoundingClientRect();
-  const [w] = cssSize(S, root);
-  const s = w / S.data.width;
-  return [(e.clientX - r.left) / s, (e.clientY - r.top) / s];
+  return [e.clientX - r.left, e.clientY - r.top];
+}
+
+function pointerToImage(S, canvas, root, e) {
+  const [cx, cy] = pointerToCanvas(canvas, e);
+  const t = viewTransform(S, root);
+  return [(cx - t.ox) / t.scale, (cy - t.oy) / t.scale];
 }
 
 // クリック位置を含むボックスのうち、カメラに最も近いもの
@@ -101,15 +126,36 @@ function pickAt(S, x, y) {
 
 function bindEvents(S, canvas, root) {
   new ResizeObserver(() => draw(S, canvas, root)).observe(root);
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const [cx, cy] = pointerToCanvas(canvas, e);
+    const [w, h] = cssSize(S, root);
+    const v = S.view;
+    const z = Math.min(MAX_ZOOM, Math.max(1, v.z * Math.exp(-e.deltaY * WHEEL_ZOOM_RATE)));
+    if (z === v.z) return;
+    // カーソルの下の画像の点が動かないようにオフセットを合わせる
+    v.fx = cx / w - (cx / w - v.fx) * (z / v.z);
+    v.fy = cy / h - (cy / h - v.fy) * (z / v.z);
+    v.z = z;
+    clampView(v);
+    draw(S, canvas, root);
+  }, { passive: false });
+  canvas.addEventListener("dblclick", (e) => {
+    e.preventDefault();
+    S.view = { z: 1, fx: 0, fy: 0 };
+    draw(S, canvas, root);
+  });
   canvas.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    S.down = [e.clientX, e.clientY];
+    S.down = { x: e.clientX, y: e.clientY, fx: S.view.fx, fy: S.view.fy, dragging: false };
+    canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener("pointerup", (e) => {
     const d = S.down;
     S.down = null;
-    if (!d || S.data.mode !== "select") return;
-    if (Math.hypot(e.clientX - d[0], e.clientY - d[1]) >= CLICK_SLOP_PX) return;
+    if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+    if (!d || d.dragging || S.data.mode !== "select") { updateCursor(S, canvas, root, e); return; }
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) >= CLICK_SLOP_PX) return;
     const [x, y] = pointerToImage(S, canvas, root, e);
     const hit = pickAt(S, x, y);
     // 選択解除は "" で送る（null は「イベントなし」と区別できないため）
@@ -117,16 +163,34 @@ function bindEvents(S, canvas, root) {
     if (id !== (S.data.selected_id || "")) S.setTriggerValue("select", id);
   });
   canvas.addEventListener("pointermove", (e) => {
-    if (S.data.mode !== "select") { canvas.style.cursor = "default"; return; }
-    const [x, y] = pointerToImage(S, canvas, root, e);
-    canvas.style.cursor = pickAt(S, x, y) ? "pointer" : "default";
+    const d = S.down;
+    if (d && S.view.z > 1) {
+      if (!d.dragging && Math.hypot(e.clientX - d.x, e.clientY - d.y) >= CLICK_SLOP_PX) d.dragging = true;
+      if (d.dragging) {
+        const [w, h] = cssSize(S, root);
+        S.view.fx = d.fx + (e.clientX - d.x) / w;
+        S.view.fy = d.fy + (e.clientY - d.y) / h;
+        clampView(S.view);
+        canvas.style.cursor = "grabbing";
+        draw(S, canvas, root);
+        return;
+      }
+    }
+    updateCursor(S, canvas, root, e);
   });
+}
+
+function updateCursor(S, canvas, root, e) {
+  const [x, y] = pointerToImage(S, canvas, root, e);
+  if (S.data.mode === "select" && pickAt(S, x, y)) canvas.style.cursor = "pointer";
+  else canvas.style.cursor = S.view.z > 1 ? "grab" : "default";
 }
 
 // ── 描画 ──────────────────────────────────────────────────────────────────
 
 function draw(S, canvas, root) {
-  const [w, h] = cssSize(S, root);
+  const t = viewTransform(S, root);
+  const { w, h } = t;
   const dpr = window.devicePixelRatio || 1;
   if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
     canvas.width = Math.round(w * dpr);
@@ -138,7 +202,7 @@ function draw(S, canvas, root) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
   if (S.img) {
-    ctx.drawImage(S.img, 0, 0, w, h);
+    ctx.drawImage(S.img, t.ox, t.oy, w * S.view.z, h * S.view.z);
   } else {
     ctx.fillStyle = "#222";
     ctx.fillRect(0, 0, w, h);
@@ -146,7 +210,8 @@ function draw(S, canvas, root) {
     ctx.font = "13px sans-serif";
     ctx.fillText(S.data.image ? "loading..." : "画像がありません", 10, 20);
   }
-  const s = w / S.data.width;
+  // 画像座標 → 画面座標（線と文字は画面座標で描くので、拡大しても太さが変わらない）
+  const P = (p) => [p[0] * t.scale + t.ox, p[1] * t.scale + t.oy];
   const d = S.data;
   const editing = !!d.edit_id;
   const lw = d.line_width || 2.5;
@@ -161,7 +226,7 @@ function draw(S, canvas, root) {
     ctx.globalAlpha = editing && !isEdit ? 0.3 : 1;
     if ((isSel || isMerge || isEdit) && b._hull.length >= 3) {
       ctx.beginPath();
-      b._hull.forEach(([u, v], i) => (i ? ctx.lineTo(u * s, v * s) : ctx.moveTo(u * s, v * s)));
+      b._hull.forEach((p, i) => (i ? ctx.lineTo(...P(p)) : ctx.moveTo(...P(p))));
       ctx.closePath();
       ctx.fillStyle = hexAlpha(b.color, isMerge ? 0.12 : 0.22);
       ctx.fill();
@@ -178,25 +243,34 @@ function draw(S, canvas, root) {
     for (const [i, j] of d.edges) {
       const p = b.corners[i], q = b.corners[j];
       if (!p || !q) continue;
-      ctx.moveTo(p[0] * s, p[1] * s);
-      ctx.lineTo(q[0] * s, q[1] * s);
+      ctx.moveTo(...P(p));
+      ctx.lineTo(...P(q));
     }
     ctx.stroke();
     if (b.text) {
       const vis = b.corners.filter(Boolean);
       if (vis.length) {
-        const top = vis.reduce((a, c) => (c[1] < a[1] ? c : a));
+        const [tx, ty] = P(vis.reduce((a, c) => (c[1] < a[1] ? c : a)));
         ctx.font = "bold 12px sans-serif";
         ctx.lineWidth = 3;
         ctx.strokeStyle = "rgba(0,0,0,0.8)";
-        const y = top[1] * s - 4 < 12 ? top[1] * s + 14 : top[1] * s - 4;
-        ctx.strokeText(b.text, top[0] * s, y);
+        const y = ty - 4 < 12 ? ty + 14 : ty - 4;
+        ctx.strokeText(b.text, tx, y);
         ctx.fillStyle = b.color;
-        ctx.fillText(b.text, top[0] * s, y);
+        ctx.fillText(b.text, tx, y);
       }
     }
   }
   ctx.globalAlpha = 1;
+  if (S.view.z > 1.001) {
+    const label = `×${S.view.z.toFixed(1)}`;
+    ctx.font = "bold 12px sans-serif";
+    const tw = ctx.measureText(label).width;
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.fillRect(w - tw - 14, 4, tw + 10, 18);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(label, w - tw - 9, 17);
+  }
 }
 
 function hexAlpha(hex, a) {

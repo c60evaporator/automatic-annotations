@@ -78,8 +78,6 @@ CAM_LEFT = "CAM_BACK"
 CAM_RIGHT = "CAM_FRONT"
 # BEV へ送る点数の上限（再実行のたびに送るので、表示に要る程度に抑える）
 BEV_MAX_POINTS = 20_000
-# カメラ画像を送るときの最大幅 [px]（1/4〜1/8 幅の列に出すので元解像度は要らない）
-CAM_IMAGE_MAX_WIDTH = 960
 # 新規ボックス（Add BBox）の描画用 id
 NEW_BOX_ID = "__new__"
 
@@ -526,7 +524,7 @@ def _render_merge_controls(
 
 @st.cache_data(max_entries=64, show_spinner=False)
 def _image_data(
-    dataset_id: str, dataroot: str, sample_token: str, sensor_token: str
+    dataset_id: str, dataroot: str, sample_token: str, sensor_token: str, max_width: int,
 ) -> tuple[str | None, int, int]:
     """コンポーネントに渡す画像（縮小した data URL）と、元画像のサイズ."""
     image, frame = get_keyframe_image(dataset_id, dataroot, sample_token, sensor_token)
@@ -534,8 +532,8 @@ def _image_data(
         return None, (frame or {}).get("width") or 1600, (frame or {}).get("height") or 900
     width, height = image.size
     small = image.convert("RGB")
-    if width > CAM_IMAGE_MAX_WIDTH:
-        small = small.resize((CAM_IMAGE_MAX_WIDTH, round(height * CAM_IMAGE_MAX_WIDTH / width)))
+    if width > max_width:
+        small = small.resize((max_width, round(height * max_width / width)))
     buf = io.BytesIO()
     small.save(buf, format="JPEG", quality=85)
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii"), width, height
@@ -551,7 +549,8 @@ def _render_camera(
         st.caption(f"{channel}（フレームがありません）")
         return None
     image_url, width, height = _image_data(
-        ctx["dataset_id"], ctx["dataroot"], ctx["sample_token"], sensor["token"])
+        ctx["dataset_id"], ctx["dataroot"], ctx["sample_token"], sensor["token"],
+        get_settings().MANUAL_CAM_IMAGE_MAX_WIDTH)
     calib = frame["calibrated_sensor"]
     camera_xyz = np.asarray(calib["translation"][:3], dtype=float)
     items = []

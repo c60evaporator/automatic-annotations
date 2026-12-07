@@ -269,6 +269,9 @@ class Settings(BaseSettings):
     MANUAL_BOX3D_ADD_BOTTOM_Z: float = 0.0
     # Depth Boxfitting の manual 編集の BEV の高さ [px]（ボックス編集中も共通）
     MANUAL_BEV_HEIGHT_PX: int = 360
+    # Depth Boxfitting の manual 編集でカメラ画像を送るときの最大幅 [px]（拡大して見るため元解像度程度。
+    # 下げると Sample 移動が軽くなるが、拡大時にぼやける）
+    MANUAL_CAM_IMAGE_MAX_WIDTH: int = 1600
     # Merge with Selected で「位置が離れている」と警告する距離の上限 [m]（グローバル座標の XY）。
     # 同じ Sample に両方の箱があればその距離を、無ければ時刻の最も近い箱の組の距離を
     # MANUAL_MERGE_WARN_DISTANCE_M + MANUAL_MERGE_WARN_SPEED_MPS × 時刻差 [s] と比べる
