@@ -482,6 +482,146 @@ def save_to_all_frames(
     return {"box_id": box_id, "num_applied": num_applied, "num_overwritten": num_overwritten}
 
 
+# ── 隣のフレームへの追加（Add to Prev / Add to Next）──────────────────────────
+
+ADJACENT_PREV = "prev"
+ADJACENT_NEXT = "next"
+
+
+def _ordered_manual_samples(session, dataset_id: str, scene_token: str) -> list[dict[str, Any]]:
+    """manual の sample を時刻順に（token と timestamp [s]）."""
+    manual = {s["sample_token"] for s in DepthBoxFittingManualRepository(session).list_samples(
+        dataset_id, scene_token)}
+    return [{"token": s["token"], "time": float(s["timestamp"]) * 1e-6}
+            for s in SceneRepository(session).list_samples(scene_token) if s["token"] in manual]
+
+
+def _adjacent_targets(
+    samples: list[dict[str, Any]], track_tokens: set[str], sample_token: str,
+) -> dict[str, str | None]:
+    """選択中の sample の直前・直後の manual sample（トラックの箱が既にあれば None）."""
+    order = [s["token"] for s in samples]
+    if sample_token not in order:
+        return {ADJACENT_PREV: None, ADJACENT_NEXT: None}
+    i = order.index(sample_token)
+    prev_token = order[i - 1] if i > 0 else None
+    next_token = order[i + 1] if i + 1 < len(order) else None
+    return {ADJACENT_PREV: prev_token if prev_token not in track_tokens else None,
+            ADJACENT_NEXT: next_token if next_token not in track_tokens else None}
+
+
+def adjacent_targets(
+    dataset_id: str, scene_token: str, sample_token: str, manual_track_id: str,
+) -> dict[str, str | None]:
+    """Add to Prev / Add to Next で箱を置ける sample（置けなければ None）."""
+    with read_only_session() as session:
+        samples = _ordered_manual_samples(session, dataset_id, scene_token)
+        track_tokens = {b["sample_token"] for b in DepthBoxFittingManualRepository(
+            session).list_track_boxes(dataset_id, scene_token, manual_track_id)}
+    return _adjacent_targets(samples, track_tokens, sample_token)
+
+
+def _axial_diff(a: float, b: float) -> float:
+    """a から b への角度差（-pi〜pi）. 90° を超えるなら前後の反転とみなし、軸として最短の差にする."""
+    d = float(np.arctan2(np.sin(b - a), np.cos(b - a)))
+    if abs(d) > np.pi / 2:
+        d -= np.sign(d) * np.pi
+    return d
+
+
+def interpolate_adjacent_box(
+    selected: dict[str, Any], selected_time: float, target_time: float,
+    others: list[tuple[float, dict[str, Any]]],
+) -> dict[str, Any]:
+    """設置先の sample の基準 ego 座標でのボックス（center_ego / yaw_ego）を求める.
+
+    selected と others（(時刻, 箱) のリスト）はどれも設置先の基準 ego 座標に移したもの。
+    設置先の両側に箱があれば、両側の最寄りの箱から時刻で線形補間する（角度は最短回り。
+    90° を超える差は前後の反転とみなす）。選択中の側にしか無ければ、選択中の箱と
+    その先の最寄りの箱から位置だけを外挿し、角度は選択中の箱のままにする。
+    他に箱が無ければ、選択中の箱と同じ位置（グローバル座標）に置く。
+    """
+    sel_center = np.asarray(selected["center_ego"], dtype=np.float64)
+    sel_yaw = float(selected["yaw_ego"])
+    forward = target_time > selected_time  # 選択中の箱より後ろへ置くか
+    # 設置先から見て選択中の箱と反対側の最寄りの箱
+    far_side = [(t, b) for t, b in others if (t > target_time) == forward]
+    if far_side:
+        t_far, far = min(far_side, key=lambda x: abs(x[0] - target_time))
+        w = (target_time - selected_time) / (t_far - selected_time)
+        far_center = np.asarray(far["center_ego"], dtype=np.float64)
+        center = sel_center + w * (far_center - sel_center)
+        yaw = sel_yaw + w * _axial_diff(sel_yaw, float(far["yaw_ego"]))
+        return {"center_ego": center.tolist(), "yaw_ego": float(yaw), "method": "interpolate"}
+    # 選択中の側だけ: 選択中の箱とその先の最寄りの箱で位置を外挿する
+    near_side = [(t, b) for t, b in others if (t < selected_time) == forward]
+    if near_side:
+        t_near, near = min(near_side, key=lambda x: abs(x[0] - selected_time))
+        w = (target_time - selected_time) / (selected_time - t_near)
+        near_center = np.asarray(near["center_ego"], dtype=np.float64)
+        center = sel_center + w * (sel_center - near_center)
+        return {"center_ego": center.tolist(), "yaw_ego": sel_yaw, "method": "extrapolate"}
+    return {"center_ego": sel_center.tolist(), "yaw_ego": sel_yaw, "method": "copy"}
+
+
+def add_to_adjacent(
+    dataset_id: str, scene_token: str, box_id: str, direction: str,
+) -> dict[str, Any]:
+    """選択中の箱のトラックに、直前（prev）・直後（next）の sample の箱を足す.
+
+    寸法・ラベル・トラックは選択中の箱と同じ。位置・角度は interpolate_adjacent_box で
+    決める（補間はグローバル座標で行う。全ての箱を設置先の基準 ego 座標へ移してから
+    補間するのと同じ）。点群から求めた箱ではないので、手修正フラグを立てる
+    （Rerun Track Smoother で動かさない）。
+
+    Returns:
+        ``{"box_id", "sample_token", "method"}``
+    """
+    if direction not in (ADJACENT_PREV, ADJACENT_NEXT):
+        raise ValueError(f"direction は prev / next です: {direction}")
+    with session_scope() as session:
+        repo = DepthBoxFittingManualRepository(session)
+        selected = repo.get_box(box_id)
+        if selected is None:
+            raise ValueError("ボックスが見つかりません（削除された可能性があります）")
+        track = repo.list_track_boxes(dataset_id, scene_token, selected["manual_track_id"])
+        selected = next(b for b in track if b["id"] == box_id)
+        samples = _ordered_manual_samples(session, dataset_id, scene_token)
+        target = _adjacent_targets(samples, {b["sample_token"] for b in track},
+                                   selected["sample_token"])[direction]
+        if target is None:
+            raise ValueError("直前・直後の Sample が無いか、既に同じトラックの箱があります")
+        time_of = {s["token"]: s["time"] for s in samples}
+        frames = SensorRepository(session).list_frames_by_scene(scene_token, keyframe_only=True)
+        poses = _reference_ego_poses(frames)
+        missing = sorted({b["sample_token"] for b in track} | {target})
+        missing = [t for t in missing if t not in poses or t not in time_of]
+        if missing:
+            raise ValueError(f"基準 ego 姿勢か時刻が無い sample があります: {missing}")
+
+        def moved(box: dict[str, Any]) -> dict[str, Any]:
+            center, yaw = _move_box_between_egos(
+                box_geometry(box), poses[box["sample_token"]], poses[target])
+            return {"center_ego": center, "yaw_ego": yaw}
+
+        placed = interpolate_adjacent_box(
+            moved(selected), time_of[selected["sample_token"]], time_of[target],
+            [(time_of[b["sample_token"]], moved(b)) for b in track if b["id"] != box_id])
+        msample = repo.get_sample(target)
+        new_id = repo.create_box(dataset_id, msample["id"], {
+            "manual_track_id": selected["manual_track_id"],
+            "label": selected["label"],
+            "center_ego": [round(float(v), 3) for v in placed["center_ego"]],
+            "size_wlh": [float(v) for v in selected["size_wlh"]],
+            "yaw_ego": round(float(placed["yaw_ego"]), 5),
+            "manually_modified": True,
+        })
+        _materialize(session, dataset_id, scene_token)
+    logger.info("added boxfitting manual box %s to %s sample %s of track %s (%s)",
+                new_id, direction, target, selected["manual_track_id"], placed["method"])
+    return {"box_id": new_id, "sample_token": target, "method": placed["method"]}
+
+
 def count_track_boxes(dataset_id: str, scene_token: str, manual_track_id: str) -> int:
     with read_only_session() as session:
         return len(DepthBoxFittingManualRepository(session).list_track_boxes(

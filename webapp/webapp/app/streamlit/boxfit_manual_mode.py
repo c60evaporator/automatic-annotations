@@ -1,7 +1,8 @@
 """Depth Boxfitting ページの manual 編集モード.
 
 通常画面の代わりにページ全体へ描く。DB への反映はボタン単位で即時に行う
-（Save BBox / Delete BBox / Delete Track / Mark Reviewed / Mark Scene Reviewed / Delete Scene Boxes）。
+（Save BBox / Delete BBox / Delete Track / Add to Prev / Add to Next / Mark Reviewed /
+Mark Scene Reviewed / Delete Scene Boxes）。
 画面は左 1/4・中央 1/2・右 1/4 の 3 列 × 3 段で、中央の BEV を 6 カメラが
 実際の向きの位置で囲む（左右の列の上段・下段は操作用）。ボックスはすべて manual のボックス
 （トラックは manual_track_id）で、点群は引き継ぎ元の run の保存値を表示する。
@@ -236,6 +237,27 @@ def _finish_edit(dataset_id: str, scene_token: str, edit: dict[str, Any]) -> Non
     if result["num_relabeled"]:
         notes.append(f"{result['num_relabeled']} 個のラベル")
     st.toast("保存しました" + (f"（{' / '.join(notes)}も更新）" if notes else ""))
+    st.rerun()
+
+
+def _add_to_adjacent(
+    dataset_id: str, scene_token: str, selected: dict[str, Any], direction: str,
+    sample_idx_of: dict[str, int],
+) -> None:
+    """Add to Prev / Add to Next: 箱を足し、その Sample へ移って足した箱を選択する."""
+    try:
+        result = manual_svc.add_to_adjacent(dataset_id, scene_token, selected["id"], direction)
+    except ValueError as e:
+        st.error(str(e))
+        return
+    st.session_state[S.BOXFIT_MANUAL_SELECTED] = result["box_id"]
+    # スライダは描画済みなので、正規キーを書き換えてウィジェットキーを消す（次の実行で正規キーから復元）
+    st.session_state[OPT_SAMPLE] = sample_idx_of[result["sample_token"]]
+    st.session_state.pop(W_SAMPLE, None)
+    how = {"interpolate": "前後のボックスから補間", "extrapolate": "位置を外挿",
+           "copy": "同じ位置"}[result["method"]]
+    st.toast(f"{'直前' if direction == manual_svc.ADJACENT_PREV else '直後'}の Sample に"
+             f"ボックスを挿入しました（{how}）")
     st.rerun()
 
 
@@ -624,6 +646,30 @@ def _render_edit_inputs(edit: dict[str, Any]) -> None:
                        step=0.05, format="%.2f")
 
 
+def _render_review_buttons(
+    dataset_id: str, scene_token: str, sample: dict[str, Any],
+    msample: dict[str, Any], manual_samples: dict[str, dict[str, Any]],
+) -> None:
+    """左上段: Mark Reviewed（Unmark Reviewed）/ Mark Scene Reviewed（編集中は出さない）."""
+    n_auto = sum(1 for s in manual_samples.values()
+                 if s["status"] == MANUAL_STATUS_AUTO_ANNOTATED)
+    # 文字が切れにくいよう、Mark Reviewed : Mark Scene Reviewed = 2 : 3
+    mark_col, scene_col = st.columns([2, 3])
+    if msample["status"] in MANUAL_STATUSES_CONFIRMED:
+        if mark_col.button("Unmark Reviewed", width="stretch",
+                           help="status を auto-annotated に戻す"):
+            manual_svc.set_sample_status(sample["token"], MANUAL_STATUS_AUTO_ANNOTATED)
+            st.rerun()
+    else:
+        if mark_col.button("Mark Reviewed", type="primary", width="stretch",
+                           help="この Sample のボックスを確認済みにする"):
+            manual_svc.set_sample_status(sample["token"], MANUAL_STATUS_REVIEWED)
+            st.rerun()
+    if scene_col.button("Mark Scene Reviewed", width="stretch", disabled=not n_auto,
+                        help="このシーンの全 Sample の auto-annotated を reviewed にする"):
+        _confirm_mark_scene(dataset_id, scene_token, n_auto)
+
+
 def _render_selected_info(box: dict[str, Any] | None) -> None:
     """左上段（編集していないとき）: 選択中のボックスの値."""
     if box is None:
@@ -727,34 +773,16 @@ def render_manual_mode(
     mid_left, mid_center, mid_right = st.columns([1, 2, 1], vertical_alignment="center")
     _bottom_left, bottom_center, bottom_right = st.columns([1, 2, 1])  # 左下段は空
 
-    # ── 左上段: ボックスの値（編集中は number_input）──
+    # ── 左上段: レビュー状態と選択中のボックスの値（編集中は number_input だけ）──
     with top_left:
         if in_edit:
             _render_edit_inputs(edit)
         else:
+            _render_review_buttons(dataset_id, scene_token, sample, msample, manual_samples)
             _render_selected_info(selected)
 
-    # ── 右上段: レビュー状態とボックスの操作 ──
+    # ── 右上段: ボックスの操作 ──
     with top_right:
-        n_auto = sum(1 for s in manual_samples.values()
-                     if s["status"] == MANUAL_STATUS_AUTO_ANNOTATED)
-        # 文字が切れにくいよう、Mark Reviewed : Mark Scene Reviewed = 2 : 3
-        mark_col, scene_col = st.columns([2, 3])
-        if msample["status"] in MANUAL_STATUSES_CONFIRMED:
-            if mark_col.button("Unmark Reviewed", width="stretch",
-                               help="status を auto-annotated に戻す"):
-                manual_svc.set_sample_status(sample["token"], MANUAL_STATUS_AUTO_ANNOTATED)
-                st.rerun()
-        else:
-            if mark_col.button("Mark Reviewed", type="primary", width="stretch",
-                               help="この Sample のボックスを確認済みにする"):
-                manual_svc.set_sample_status(sample["token"], MANUAL_STATUS_REVIEWED)
-                st.rerun()
-        if scene_col.button("Mark Scene Reviewed", width="stretch",
-                            disabled=in_edit or not n_auto,
-                            help="このシーンの全 Sample の auto-annotated を reviewed にする"):
-            _confirm_mark_scene(dataset_id, scene_token, n_auto)
-        st.divider()
         if not in_edit:
             if st.button("Delete Track", width="stretch", disabled=selected is None,
                          help="選択中のボックスのトラックを、全 Sample から削除する"):
@@ -779,6 +807,20 @@ def render_manual_mode(
             label_col.selectbox("Label", labels, key=W_ADD_LABEL,
                                 label_visibility="collapsed",
                                 on_change=S.sync_sticky, args=(W_ADD_LABEL, OPT_ADD_LABEL))
+            # 選択中の箱のトラックに、直前・直後の Sample の箱を足す（その Sample に移って選択する）
+            targets = (manual_svc.adjacent_targets(dataset_id, scene_token, sample["token"],
+                                                   selected["manual_track_id"])
+                       if selected is not None else {})
+            prev_col, next_col = st.columns(2)
+            for col, direction, label in (
+                (prev_col, manual_svc.ADJACENT_PREV, "Add to Prev"),
+                (next_col, manual_svc.ADJACENT_NEXT, "Add to Next"),
+            ):
+                if col.button(label, width="stretch", disabled=not targets.get(direction),
+                              help=("選択中のボックスと同じトラック・寸法のボックスを"
+                                    + ("直前" if direction == manual_svc.ADJACENT_PREV else "直後")
+                                    + "の Sample に挿入する（位置・角度は前後のボックスから補間）")):
+                    _add_to_adjacent(dataset_id, scene_token, selected, direction, sample_idx_of)
         else:
             st.markdown("**編集中**" + ("（新規トラック）" if not edit["box_id"]
                                        else f"（track `{edit['manual_track_id']}`）"))
